@@ -23,6 +23,7 @@ dobby deploy shopfront
 | `deploy <project>` | The Deploy tap. |
 | `answer <id> "<words>"` | Answers a builder's question and queues the ticket again. |
 | `hint <id> "<words>"` | Adds a hint for the next build. |
+| `edit <id> --title "<text>" --done-when "<text>" --after 12,15,20` | Changes a ticket's title, done rule or what it waits on (any of them; `--after none` drops the waits). A ticket waiting on several tickets starts only when all of them shipped. Works on any ticket that is not shipped or declined; a running ticket's Tester reads the new text at its next check. |
 | `retry <id>` | Queues a failed ticket again, or restarts a stuck one. |
 | `allowround <id>` | Allows one more fix round on its pull request. |
 | `takeover <id>` | Pauses the ticket and leaves its branch to you. |

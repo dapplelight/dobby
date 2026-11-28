@@ -1,12 +1,16 @@
 // Where Dobby lives once init is done: jobs must point at a copy that stays (not the npx or bunx cache), and `dobby` should be on PATH.
 import { existsSync } from "node:fs"
 import { dirOf, type Run } from "./jobs.ts"
-import type { DB } from "./db.ts"
+import { kvGet, type DB } from "./db.ts"
 
-/** The pid of a running `dobby start`, or 0 (no row, or a stale one). Two runners would build every ticket twice. */
+/**
+ * The pid of a running `dobby start`, or 0 (no row, or a stale one). Two runners would build every ticket twice.
+ * `dobby start` always runs as this user, so EPERM (the pid was reused by a root or other-user process) means stale, unlike pidAlive.
+ */
 export function startPid(db: DB): number {
-  const pid = Number((db.prepare("SELECT v FROM kv WHERE k='start:pid'").get() as { v: string } | undefined)?.v)
-  try { return pid && process.kill(pid, 0) ? pid : 0 } catch { return 0 }
+  const pid = Number(kvGet(db, "start:pid"))
+  if (!pid) return 0
+  try { process.kill(pid, 0); return pid } catch { return 0 }
 }
 
 /** `npm i -g dobby-ai@<version>`; returns the installed package folder (with a trailing slash) to run jobs from. */

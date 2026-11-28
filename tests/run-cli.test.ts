@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import Database from "better-sqlite3"
 import { spawnSync } from "node:child_process"
-import { accessSync, constants, existsSync, mkdtempSync, writeFileSync } from "node:fs"
+import { accessSync, constants, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { test } from "node:test"
 
@@ -80,4 +80,26 @@ test("bin/dobby says so when better-sqlite3 is not built, and runs when it is", 
   writeFileSync(`${root}/node_modules/better-sqlite3/build/Release/better_sqlite3.node`, "")
   const ok = run()
   assert.equal(ok.status, 0); assert.match(ok.stdout, /ran/)
+})
+
+test("bin/dobby runs src/ in a git checkout even with a stale dist/ left behind, and dist/ in the npm package", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, copyFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { spawnSync } = await import("node:child_process")
+  const root = mkdtempSync(`${tmpdir()}/dobby-bin-`)
+  mkdirSync(`${root}/bin`); mkdirSync(`${root}/dist`); mkdirSync(`${root}/src`)
+  copyFileSync(new URL("../bin/dobby", import.meta.url), `${root}/bin/dobby`)
+  writeFileSync(`${root}/package.json`, "{}")
+  writeFileSync(`${root}/dist/cli.js`, 'console.log("ran dist")')
+  writeFileSync(`${root}/src/cli.ts`, 'console.log("ran src")')
+  mkdirSync(`${root}/node_modules/better-sqlite3/build/Release`, { recursive: true })
+  writeFileSync(`${root}/node_modules/better-sqlite3/build/Release/better_sqlite3.node`, "")
+  const run = () => spawnSync("sh", [`${root}/bin/dobby`], { encoding: "utf8", env: { ...process.env, HOME: root } })
+  const pkg = run() // no .git: the npm package
+  assert.equal(pkg.status, 0, pkg.stderr); assert.match(pkg.stdout, /ran dist/)
+  mkdirSync(`${root}/.git`)
+  const dev = run()
+  assert.equal(dev.status, 0, dev.stderr); assert.match(dev.stdout, /ran src/)
+  rmSync(`${root}/.git`, { recursive: true }); writeFileSync(`${root}/.git`, "gitdir: /elsewhere") // a worktree: .git is a file
+  assert.match(run().stdout, /ran src/)
 })

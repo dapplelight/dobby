@@ -65,17 +65,18 @@ test("spend: project and role shares each add up to the used percent; merged cou
   assert.equal(s.used, 58)
   assert.equal(s.projects.reduce((a, r) => a + r.pct, 0), 58)
   assert.equal(s.roles.reduce((a, r) => a + r.pct, 0), 58)
-  assert.deepEqual(s.projects.map((r) => r.name), ["tally", "shopfront", "Planning"]) // biggest first; planning is its own row
+  assert.deepEqual(s.projects.map((r) => r.name), ["tally", "shopfront", "Planning", "Outside Dobby"]) // biggest first; planning is its own row; the plan use Dobby's runs do not explain is last
+  assert.equal(s.projects.at(-1)!.pct, 58 - s.projects.slice(0, -1).reduce((a, r) => a + r.pct, 0))
   assert.equal(s.top, "tally")
   const tally = s.projects[0]
-  assert.equal(tally.merged, 2); assert.equal(tally.perMerged, Math.round(tally.pct / 2)); assert.equal(tally.countWord, "2 merged")
-  assert.deepEqual(s.roles.map((r) => r.name), ["Builders", "Reviewer", "Tester", "Lead and PM"])
-  assert.equal(s.roles[0].countWord, "3 tickets"); assert.equal(s.roles[1].countWord, "2 reviews"); assert.equal(s.roles[2].countWord, "1 run")
+  assert.equal(tally.merged, 2); assert.equal(tally.perMerged, Math.round((tally.pct / 2) * 100) / 100); assert.equal(tally.countWord, "2 merged this plan week") // Per merge under What it bought counts 7 days, so the plan week says so
+  assert.deepEqual(s.roles.map((r) => r.name), ["Builder", "Reviewer", "Tester", "Other roles", "Outside Dobby"])
+  assert.equal(s.roles[0].countWord, "3 tickets"); assert.equal(s.roles[1].countWord, "2 pull requests"); assert.equal(s.roles[2].countWord, "1 run")
   assert.equal(SP.shares([1, 1, 1], 10).reduce((a, b) => a + b, 0), 10, "largest remainder keeps the total exact")
   assert.deepEqual(SP.shares([0, 0], 5), [0, 0])
 })
 
-test("spend: past weeks show where each landed from stored readings; a week with none says no reading, not 0; unused plan sums the last 4", () => {
+test("spend: past weeks show where each landed from stored readings; a week with none says no reading, not 0; unused plan averages the last 4", () => {
   const db = week()
   // weeks 1, 2 and 4 back have readings (landing at 94, 91, 88); week 3 back has none
   for (const [i, landed] of [[1, 94], [2, 91], [4, 88]] as const) {
@@ -87,17 +88,18 @@ test("spend: past weeks show where each landed from stored readings; a week with
   assert.deepEqual(s.past.slice(0, 5).map((p) => p.landed), [94, 91, null, 88, null])
   assert.equal(s.past.length, 8)
   assert.ok(s.past[0].series.length >= 2)
-  assert.deepEqual(s.unused, { pct: 1 + 4 + 7, weeks: 3, usd: null }) // (95-94) + (95-91) + (95-88): the week with no reading is left out, not counted as 0
+  assert.deepEqual(s.unused, { pct: Math.round((1 + 4 + 7) / 3), weeks: 3, usd: null }) // the average of (95-94), (95-91), (95-88), not their sum: the week with no reading is left out, not counted as 0
 })
 
-test("spend: on an API key the page shows dollars against the daily and weekly budget, not percent of the plan", () => {
+test("spend: on an API key the page shows dollars against the daily and weekly budget, not percent of the plan", async () => {
   const db = week()
   const s = SP.spendPage(db, NOW, null, { mode: "apiKey", dailyUsd: 20, weeklyUsd: 100 })
   SpendPage.parse(JSON.parse(JSON.stringify(s)))
   assert.equal(s.mode, "apiKey")
   assert.equal(s.api!.weeklyUsd, 100); assert.equal(s.api!.dailyUsd, 20)
   assert.equal(s.api!.spentUsd, 12) // the 9-day-old run is outside the last 7 days
-  assert.ok(s.api!.todayUsd! >= 5)
+  const { windowStart } = await import("../src/config.ts") // today = since 00:00 in the configured zone, not the last 24 hours
+  assert.equal(s.api!.todayUsd, Math.round(100 * (db.prepare("SELECT COALESCE(SUM(cost_usd),0) s FROM runs WHERE at>=?").get(iso(windowStart(1, NOW))) as { s: number }).s) / 100)
   assert.equal(s.projects[0].name, "tally"); assert.equal(s.projects[0].usd, 8); assert.equal(s.projects[0].pct, 8) // 8 of the 100-dollar week
   assert.equal(s.projects.reduce((a, r) => a + r.usd, 0), 12)
   assert.equal(s.past[0].usd, 5) // the 9-day-old run is last week's
@@ -133,10 +135,11 @@ test("/api/activity: events are {t, role, kind, text, ref, result}, newest first
     const page = ActivityPage.parse(await r.json())
     assert.ok(page.events.length > 5)
     assert.deepEqual(page.events.map((e) => e.t), [...page.events.map((e) => e.t)].sort((a, b) => b - a))
-    assert.deepEqual(page.counts, { all: page.events.length, merges: 3, reviews: 2, problems: 2 }) // 3 merged, 2 reviews, a failed run and a failed ticket
-    assert.deepEqual(page.headline, { merged: 3, sentBack: 1, retries: 1 })
+    const { rowsByTicket } = await import("../dashboard/design/counts.ts")
+    assert.deepEqual(page.counts, { all: rowsByTicket(page.events).length, merges: 3, reviews: 2, problems: 2 }) // in rows, as the list groups them (one per ticket per day): 3 merged, 2 reviews, a failed run and a failed ticket
+    assert.deepEqual(page.headline, { merged: 3, markedDone: 0, sentBack: 1, retries: 1 })
     const sent = page.events.find((e) => e.sentBack)!
-    assert.equal(sent.role, "Reviewer"); assert.equal(sent.ref, "shopfront #3"); assert.equal(sent.result, "Changes requested"); assert.equal(sent.ticket, 3); assert.match(sent.text, /Gift cards, round 1/)
+    assert.equal(sent.role, "Reviewer"); assert.equal(sent.ref, "shopfront #3"); assert.equal(sent.result, "Needed changes"); assert.equal(sent.ticket, 3); assert.match(sent.text, /Gift cards, round 1/); assert.equal(sent.title, "Gift cards")
     assert.ok(page.summary, "the first page carries the morning summary")
   } finally { close() }
 })
@@ -262,7 +265,9 @@ test("morning summary: the numbers beside it cover the same window as the page",
   tick(db, NOW - 13 * HOUR, 44, RESET); tick(db, NOW - HOUR, 58, RESET)
   db.prepare("INSERT INTO runs (at,project,kind,ticket,ok,human) VALUES (?,?,?,?,1,'reverted')").run(iso(NOW - HOUR), "tally", "build", 1)
   db.prepare("INSERT INTO kv VALUES ('deploy:fails:shopfront', '2')").run()
+  db.prepare("INSERT INTO kv VALUES ('flakes:tally', ?)").run(JSON.stringify({ total: 3, recent: [{ name: "a", at: NOW - HOUR }, { name: "b", at: NOW - 30 * HOUR }] }))
   const s = A.morningSummary(db, { now: NOW, since: NOW - 12 * HOUR, projects, limits: LIMITS as never })
+  assert.equal(s.main.flakes, 1, "only the flake inside the window")
   assert.equal(s.plan, 14) // 58 now, 44 when the window opened
   assert.equal(s.retried, 1); assert.equal(s.main.reverts, 1); assert.deepEqual(s.main.failingDeploys, ["shopfront"])
   assert.ok(s.runs >= 3)
@@ -282,4 +287,79 @@ test("the built entry stays under the first-load budget and does not carry Spend
   const s = firstLoad(new URL("../dashboard/dist", import.meta.url).pathname)
   assert.deepEqual(overBudget(s), [])
   assert.ok(!s.files.some((f) => /spend|activity/.test(f)), `first load pulls in ${s.files.join(", ")}`)
+})
+
+// ---- one definition per number (third review) ----
+test("Dobby's own review runs recorded under the repo name (dobby-private) count for the dobby project, old rows too", async () => {
+  const db = open(":memory:")
+  ensure(db)
+  ticket(db, 1, "dobby", "Fix the queue", "shipped", 5 * HOUR, "https://github.com/acme/dobby-private/pull/5")
+  ticket(db, 2, "signet", "Tokens", "running", 5 * HOUR)
+  run(db, "dobby", "build", 1, 3, 6 * HOUR); run(db, "dobby-private", "review", null, 2, 6 * HOUR); run(db, "signet-private", "review", null, 1, 6 * HOUR)
+  const { repoProjects } = await import("../src/db.ts")
+  assert.deepEqual([...repoProjects(db)].sort(), [["dobby-private", "dobby"], ["signet-private", "signet"]])
+  const s = SP.spendPage(db, NOW, LIMITS)
+  assert.deepEqual(s.projects.filter((p) => p.name !== "Outside Dobby").map((p) => [p.name, p.usd]), [["dobby", 5], ["signet", 1]]) // no fake "dobby-private" row
+  const { spend } = await import("../src/dashboard.ts")
+  assert.equal(spend(db, NOW, 7).perShippedByApp.find((a) => a.app === "dobby")!.perTicket, 5, "per shipped ticket includes the review cost")
+  review(db, "acme/dobby-private", 9, "x", "pass", HOUR)
+  const { reviewsPage } = await import("../src/dashboard.ts")
+  assert.match(JSON.stringify(reviewsPage(db, NOW)), /"ref":"dobby PR 9"/)
+})
+
+test("Team's last merge ignores fix pushes onto an open PR, the same rule as the shipped counts", async () => {
+  const db = open(":memory:")
+  ensure(db)
+  ticket(db, 1, "tally", "CSV export", "shipped", 31 * HOUR, "https://github.com/acme/tally/pull/11")
+  ticket(db, 2, "tally", "Fix review finding", "shipped", HOUR / 2)
+  db.prepare("UPDATE tickets SET onto=1 WHERE id=2").run()
+  const { teamView } = await import("../src/dashboard-team.ts")
+  const roles = mkdtempSync(`${tmpdir()}/dobby-roles-`)
+  const v = teamView(db, { projects: () => ({ tally: { repo: "~/projects/tally", base: "main", paused: false } }), rolesDir: roles, overrideDir: `${roles}/none`, now: NOW })
+  assert.equal((v.projects[0] as any).lastMerge, iso(NOW - 31 * HOUR))
+})
+
+test("Activity's week is the same 7 calendar days as every other week, not a rolling 168 hours", async () => {
+  const { windowStart } = await import("../src/config.ts")
+  const { get, close } = await up(week())
+  try {
+    const page = ActivityPage.parse(await (await get("/api/activity?days=7")).json())
+    assert.equal(page.since, windowStart(7, NOW))
+    assert.notEqual(page.since, NOW - 7 * DAY)
+  } finally { close() }
+})
+
+test("sent back and reviews count pull requests, not review rounds", () => {
+  const db = week()
+  review(db, "acme/shopfront", 21, "c", "fail", 7 * HOUR) // a second round sent back on the same PR
+  const p = A.activityPage(db, { now: NOW, since: NOW - 12 * HOUR })
+  assert.equal(p.headline.sentBack, 1)
+  review(db, "acme/tally", 11, "d", "pass", 5 * HOUR) // a second round on a PR already reviewed
+  assert.equal(SP.spendPage(db, NOW, LIMITS).roles.find((r) => r.name === "Reviewer")!.countWord, "2 pull requests")
+})
+
+test("a ticket you marked done is shipped, not merged: Activity, the scoreboard and Usage count it apart", async () => {
+  const db = week()
+  ticket(db, 9, "tally", "Already done by hand", "shipped", 2 * HOUR, "Marked done by the owner")
+  const p = A.activityPage(db, { now: NOW, since: NOW - 12 * HOUR })
+  assert.equal(p.headline.merged, 3); assert.equal(p.headline.markedDone, 1)
+  assert.equal(p.events.find((e) => e.ticket === 9)!.result, "Marked done")
+  assert.equal(A.activityPage(db, { now: NOW, since: NOW - 12 * HOUR, kind: "merges" }).events.some((e) => e.ticket === 9), false)
+  const { scoreboard } = await import("../src/view.ts")
+  assert.equal(scoreboard(db, 7, NOW).merged, 3)
+  assert.equal(SP.spendPage(db, NOW, LIMITS).projects.find((r) => r.name === "tally")!.merged, 2)
+  // marked done with a PR link: a PR did merge, so it is merged everywhere (SQL and Activity agree)
+  ticket(db, 10, "tally", "Merged by hand", "shipped", 3 * HOUR, "Marked done by owner\nhttps://github.com/acme/tally/pull/30")
+  assert.equal(A.activityPage(db, { now: NOW, since: NOW - 12 * HOUR }).headline.merged, 4)
+  assert.equal(scoreboard(db, 7, NOW).merged, 4)
+})
+
+test("project shares add up to Dobby's part exactly, and with no week reported the shares are not 0", () => {
+  const db = week()
+  const w = SP.weekShare(db, NOW, LIMITS)
+  const rows = [1, 1, 1].map((x) => (x * w.total) / 3)
+  assert.equal(Math.round(w.pctsOf(rows).reduce((a, b) => a + b, 0) * 10) / 10, w.dobbyPct, "largest remainder: the rows add up to the headline")
+  const none = SP.weekShare(db, NOW, null)
+  assert.ok(none.dobbyPct > 0, "no week reported yet: an estimate from the measured rate, not 0% beside real dollars")
+  assert.ok(none.pctsOf([none.total])[0] > 0)
 })

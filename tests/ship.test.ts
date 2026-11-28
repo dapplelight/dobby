@@ -9,6 +9,7 @@ const dir = mkdtempSync(`${tmpdir()}/foreman-ship-`)
 process.env.DOBBY_DIR = dir
 process.env.DOBBY_SECRETS = `${dir}/secrets.env`
 process.env.DOBBY_PROJECTS = `${dir}/projects`
+process.env.DOBBY_BUILDER_SANDBOX = "off" // the install step must not start a nested sandbox
 process.env.JEV_API_KEY = ""
 mkdirSync(`${dir}/projects`, { recursive: true })
 const { run } = await import("../src/graphs/review.ts")
@@ -238,7 +239,7 @@ test("deployProject (stubbed sh): lock, the migrate card bound to its head, noth
   const { DEPLOY_CLEAN } = await import("../src/deploy.ts")
   assert.equal(env.all.filter((c) => c === DEPLOY_CLEAN).length, 1)
   assert.ok(env.all.indexOf(DEPLOY_CLEAN) < env.all.indexOf("true && bun run deploy --migrate"))
-  assert.match(env.cards.at(-1)!.text, /^🚀 Deployed · tally at 2222222\nMigrations run: 0058_backfill.sql/)
+  assert.match(env.cards.at(-1)!.text, /^🚀 Deployed · tally\nMigrations run: 0058_backfill.sql/) // no commit number as a name
 
   // nothing new: said as such, no "Deployed" card, and the deploy step is not even run when prod is at HEAD
   const cards = env.cards.length
@@ -253,6 +254,8 @@ test("deployProject (stubbed sh): lock, the migrate card bound to its head, noth
 
 test("deployOnFailure: notify = card only; ticket = one top-priority fix ticket; fix = built at once, then quiet while it is open", async () => {
   const { deployProject } = await import("../src/deploy.ts")
+  const { config, setConfig } = await import("../src/config.ts")
+  setConfig({ ...config(), paths: { ...config().paths, projects: `${dir}/projects` } }) // the queue gate reads the project files: only this test's folder
   const db = open(":memory:")
   const dep = mkdtempSync(`${tmpdir()}/foreman-deployfail-`)
   const projects = { tally: { name: "tally", repo: dep, deploy_dir: dep, deploy: "bun run deploy", base: "main", install: "true", verify: "true", priority: 5, jev: false, paused: false, rules: "" } } as any
@@ -260,7 +263,8 @@ test("deployOnFailure: notify = card only; ticket = one top-priority fix ticket;
   let good = false
   const cards: string[] = [], started: number[] = [], keys: (string | undefined)[] = []
   const notify = (async (text: string, _f: unknown, _b: unknown, to?: { key?: string }) => (cards.push(text), keys.push(to?.key), true)) as any
-  const go = (onFailure: "notify" | "ticket" | "fix") => deployProject(db, "tally", { tapped: true, sh: sh as any, notify, projects, onFailure, startFix: (id) => started.push(id) })
+  let gate = { ok: true, why: "" } // the pacing gate the fix build must pass
+  const go = (onFailure: "notify" | "ticket" | "fix") => deployProject(db, "tally", { tapped: true, sh: sh as any, notify, projects, onFailure, startFix: (id) => started.push(id), gate: () => gate })
   const tickets = () => db.prepare("SELECT id, title, priority, status FROM tickets").all() as { id: number; title: string; priority: number; status: string }[]
 
   assert.match(await go("notify"), /^tally: deploy failed: /)
@@ -268,8 +272,8 @@ test("deployOnFailure: notify = card only; ticket = one top-priority fix ticket;
   assert.doesNotMatch(cards.at(-1)!, /#\d/)
 
   assert.match(await go("ticket"), /Fix ticket #1 is first in the queue/)
-  assert.deepEqual(tickets().map(({ title, priority, status }) => ({ title, priority, status })), [{ title: "Fix main: the ship step fails", priority: 100, status: "ready" }])
-  assert.doesNotMatch(tickets()[0].title, /deploy|production|release|migrat/i)
+  // Part D (#2215): the title says plainly what it is and goes through queueTicket's safety checks like any ticket (the default preset lets a deploy fix through)
+  assert.deepEqual(tickets().map(({ title, priority, status }) => ({ title, priority, status })), [{ title: "Fix the failing deploy of main", priority: 100, status: "ready" }])
   assert.deepEqual(started, [])
   // a second failure while #1 is open: no second ticket
   assert.match(await go("ticket"), /Fix #1 is already queued/)
@@ -284,7 +288,7 @@ test("deployOnFailure: notify = card only; ticket = one top-priority fix ticket;
   assert.match(await go("fix"), /An engineer is fixing it now \(#2\)/)
   assert.deepEqual(started, [2])
   assert.equal(cards.length, n + 1)
-  assert.match(cards.at(-1)!, /^🔴 Deploy failed · tally\nFailed \d+ times in a row\. Nothing new is live.*\nAn engineer is fixing it now \(#2\); its merge deploys again\.\ndetails\n> /s)
+  assert.match(cards.at(-1)!, /^🔴 Deploy failed · tally\n(The deploy has failed \d+ times in a row\. )?Nothing new went live.*\nAn engineer is fixing it now \(#2\); its merge deploys again\.\ndetails\n> /s)
   assert.ok(keys.every((k) => k === "deploy:tally")) // one card per project, edited by later failures
 
   // a good deploy settles the card quietly (no buttons), resets the count, and the next failure is a new card
@@ -297,6 +301,24 @@ test("deployOnFailure: notify = card only; ticket = one top-priority fix ticket;
   assert.match(calls[0].body.content, /^✅ Deploy fixed · tally/)
   assert.deepEqual(calls[0].body.components, [])
   assert.equal((db.prepare("SELECT COUNT(*) n FROM kv WHERE k LIKE 'deploy:fails:%' OR k LIKE 'discord:msg:deploy:%'").get() as { n: number }).n, 0)
+
+  // the pacing gate says no: the fix ticket is queued first, but no build starts until usage allows
+  good = false; gate = { ok: false, why: "weekly at 50% (your cap is 50%)" }
+  db.prepare("UPDATE tickets SET status='failed' WHERE id=2").run()
+  assert.match(await go("fix"), /Fix ticket #3 is first in the queue; it starts when your usage allows \(weekly at 50%/)
+  assert.deepEqual(started, [2], "no fix build started past the gate")
+  assert.equal((db.prepare("SELECT status FROM tickets WHERE id=3").get() as { status: string }).status, "ready")
+
+  // safety rules that keep deploys for the owner apply to the auto-fix ticket too: it waits in the backlog, nothing is started
+  setConfig({ ...config(), safety: { ...config().safety, rules: { ...config().safety.rules, deploys: "owner" } } })
+  db.prepare("UPDATE tickets SET status='shipped'").run()
+  db.prepare("DELETE FROM kv WHERE k LIKE 'deploy:fix:%'").run()
+  good = false
+  started.length = 0
+  assert.match(await go("fix"), /is in the backlog and waits for your OK/)
+  const held = tickets().at(-1)!
+  assert.deepEqual([held.title, held.status], ["Fix the failing deploy of main", "backlog"])
+  assert.deepEqual(started, [])
 })
 
 test("DEPLOY_CLEAN (real git): removes ignored build output, keeps node_modules, .env* and tracked files", async () => {
@@ -475,4 +497,65 @@ test("deployProject: a deploy step that finds nothing to deploy still records th
   assert.equal((db.prepare("SELECT v FROM kv WHERE k='deploy:last:tally'").get() as { v: string }).v, SHA)
   const red = await landPr(stubGh({ "pr checks": () => ({ ok: true, out: "[]" }), "pr merge": () => ({ ok: false, out: "check network-tests is required" }), "pr view": () => ({ ok: true, out: "OPEN" }) }), { repo: "ownerdev/tally", pr: 7, sha: "rev1", merge: ["pr", "merge", "7"], rebase: () => assert.fail("no rebase"), sleep: () => {} })
   assert.equal(red.transient, undefined)
+})
+
+test("landPr: a base-modified error, a 5xx and 'not mergeable' while mergeable is UNKNOWN are retried with backoff (merge.retries); a real conflict is not", async () => {
+  const merge = ["pr", "merge", "7"]
+  const go = (fails: string[], mergeable = "CONFLICTING") => {
+    const slept: number[] = [], merges: string[] = []
+    let i = 0
+    const r = stubGh({ "pr checks": () => ({ ok: true, out: "[]" }), "pr merge": () => (merges.push("merge"), i < fails.length ? { ok: false, out: fails[i++] } : { ok: true, out: "" }), "mergeable": () => ({ ok: true, out: mergeable }), "pr view": () => ({ ok: true, out: merges.length > fails.length ? "MERGED" : "OPEN" }) })
+    return landPr(r, { repo: "ownerdev/tally", pr: 7, sha: "rev1", merge, rebase: () => ({ ok: false, out: "rebase conflicts", conflicts: ["a.ts"] }), sleep: (ms) => void slept.push(ms) }).then((out) => ({ out, slept: slept.slice(1), merges: merges.length }))
+  }
+  const base = await go(["GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)"])
+  assert.deepEqual([base.out.ok, base.merges, base.slept], [true, 2, [5000]])
+  const five = await go(["HTTP 502: Bad Gateway", "HTTP 503"])
+  assert.deepEqual([five.out.ok, five.merges, five.slept], [true, 3, [5000, 10_000]])
+  const unknown = await go(["Pull request #7 is not mergeable"], "UNKNOWN")
+  assert.deepEqual([unknown.out.ok, unknown.merges], [true, 2])
+  const conflict = await go(["Pull request #7 is not mergeable"], "CONFLICTING") // not retried: it goes to the rebase path, which reports the conflict
+  assert.deepEqual([conflict.merges, conflict.out.conflicts], [1, ["a.ts"]])
+  const { config, setConfig } = await import("../src/config.ts")
+  const before = config()
+  setConfig({ ...before, merge: { retries: 1 } })
+  try {
+    const capped = await go(["HTTP 502", "HTTP 502", "HTTP 502"])
+    assert.deepEqual([capped.out.ok, capped.out.transient, capped.merges], [false, true, 2]) // 1 try + 1 retry, then the ticket's transient path
+  } finally { setConfig(before) }
+})
+
+test("landPr: two PRs adding to the same export list merge one after the other without owner action; the second is rebased on the first's merge", async () => {
+  const root = mkdtempSync(`${tmpdir()}/foreman-queue-`)
+  const g = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" })
+  const origin = (...args: string[]) => g(root, "--git-dir", `${root}/origin.git`, ...args).stdout.trim()
+  g(root, "init", "-q", "--bare", "-b", "main", "origin.git")
+  g(root, "clone", "-q", `${root}/origin.git`, "repo")
+  const repo = `${root}/repo`
+  const write = (text: string) => { writeFileSync(`${repo}/index.ts`, text); g(repo, "add", "."); g(repo, "commit", "-qm", "x") }
+  write("export { a } from './a'\n"); g(repo, "push", "-q", "origin", "HEAD:main")
+  for (const n of ["b", "c"]) { g(repo, "checkout", "-qb", `foreman/${n}`, "main"); write(`export { a } from './a'\nexport { ${n} } from './${n}'\n`); g(repo, "push", "-qu", "origin", `foreman/${n}`); g(repo, "checkout", "-q", "main") }
+  // fake GitHub over the bare repo: a PR merges (main moves to its head) only when its head contains main
+  const gh = (cmd: string, args: string[]) => {
+    const line = args.join(" "), head = args[args.indexOf("--match-head-commit") + 1]
+    if (line.includes("pr checks")) return { ok: true, out: "[]" }
+    if (line.includes("pr merge")) {
+      if (g(root, "--git-dir", `${root}/origin.git`, "merge-base", "--is-ancestor", "main", head).status !== 0) return { ok: false, out: "Pull request is not mergeable: merge conflicts" }
+      origin("update-ref", "refs/heads/main", head)
+      return { ok: true, out: "" }
+    }
+    if (line.includes("compare")) return { ok: true, out: origin("rev-list", "--count", `${line.split("...")[1].split(" ")[0]}..main`) }
+    if (line.includes("pr view")) return { ok: true, out: "MERGED" }
+    return { ok: true, out: "" }
+  }
+  const r = (cmd: string, args: string[], cwd?: string) => cmd === "gh" ? gh(cmd, args) : run(cmd, args, cwd)
+  const rebased: string[] = []
+  const land = (n: string, pr: number) => landPr(r, { repo: "ownerdev/tally", pr, sha: origin("rev-parse", `foreman/${n}`), base: "main", merge: ["pr", "merge", String(pr)], sleep: () => {},
+    rebase: (sha) => rebaseAndPush(r, repo, `${root}/wt-${n}`, `foreman/${n}`, "main", () => (rebased.push(n), { ok: true, out: "" }), sha, {}).then((x) => ({ ...x, sha: x.sha })), reviewHead: (sha) => (reviewed.push(sha), { ok: true, out: "pass" }) }) // #2310: a conflict merged with main changes the head, so it is reviewed before it lands
+  const reviewed: string[] = []
+  const [one, two] = await Promise.all([land("b", 1), land("c", 2)])
+  assert.deepEqual([one.ok, two.ok, one.conflicts, two.conflicts], [true, true, undefined, undefined])
+  assert.equal(reviewed.length, 1) // the merged head of the second PR, not the first
+  assert.deepEqual(rebased, ["c"]) // only the second one was behind, and it was rebased (its conflict on the export list kept both lines)
+  g(repo, "fetch", "-q", "origin")
+  assert.equal(g(repo, "show", "origin/main:index.ts").stdout, "export { a } from './a'\nexport { b } from './b'\nexport { c } from './c'\n")
 })

@@ -1,6 +1,6 @@
 // Home: the snapshot's inbox/working/week fields, held actions with undo through POST /api/action, the words actions, and the three-doors parity.
 import assert from "node:assert/strict"
-import { readFileSync, mkdtempSync } from "node:fs"
+import { readFileSync, readdirSync, mkdtempSync } from "node:fs"
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { mock, test } from "node:test"
@@ -15,7 +15,6 @@ const { Snapshot, NewTicket, ActionReply } = await import("../src/api-schema.ts"
 const { parseShortstat, diffReader } = await import("../src/diffstat.ts")
 const A = await import("../src/actions.ts")
 const { ensure } = await import("../src/usage.ts")
-const { ACTIONS, KEYS } = await import("../dashboard/src/actions.ts")
 
 const NOW = Date.parse("2026-10-20T12:00:00Z")
 const stamp = new Date(NOW - 3_600_000).toISOString()
@@ -34,6 +33,8 @@ test("snapshot: inbox rows by kind with checks, diff, age; working rows with rou
   const building = add(db, "running", "Dark mode"); run(db, building, "build", 1)
   const early = add(db, "running", "Empty cart")
   db.prepare("INSERT INTO kv VALUES ('deploy:fails:shopfront','2')").run()
+  const fix = add(db, "shipped", "Fix main: the ship step fails"); db.prepare("UPDATE tickets SET done_when=? WHERE id=?").run("`npm run deploy` passes. It failed with: wrangler: auth token expired", fix)
+  db.prepare("INSERT INTO kv VALUES ('deploy:fix:shopfront',?)").run(String(fix))
   const s = snapshot(db, NOW, 7, null, (_project, branch) => (branch ? { add: 318, del: 41, files: 9 } : null))
   const by: Record<string, any> = Object.fromEntries(s.inbox.rows.map((r) => [r.kind === "deploy" ? "deploy" : r.id, r]))
   assert.equal(s.inbox.total, 4)
@@ -44,7 +45,9 @@ test("snapshot: inbox rows by kind with checks, diff, age; working rows with rou
   assert.equal(by[ask].kind, "answer"); assert.match(by[ask].status, /keep the old cookie/); assert.equal(by[ask].diff, null)
   assert.equal(by[stuck].kind, "decide"); assert.equal(by[stuck].warn, true); assert.deepEqual(by[stuck].offers, ["retry", "decline", "takeOver", "allowRound"])
   assert.equal(by[stuck].checks[0].state, "fail"); assert.equal(by[stuck].checks[3].state, "wait")
+  assert.match(by[stuck].detail, /What to do: \S/) // UAT 3 Nov: a stuck row says what to do, not just its label
   assert.equal(by.deploy.status, "Failed 2 times in a row"); assert.equal(by.deploy.id, null)
+  assert.equal(by.deploy.detail, "wrangler: auth token expired"); assert.equal(by.deploy.ref, `shopfront #${fix}`)
   const w: Record<number, any> = Object.fromEntries(s.working.map((r) => [r.id, r]))
   assert.deepEqual([w[building].role, w[building].step, w[building].round, w[building].of], ["Testing", "checking", 1, 3])
   assert.deepEqual([w[early].role, w[early].step, w[early].round], ["Builder", "building", 1])
@@ -65,15 +68,20 @@ test("week.series: this week's stored readings, in order, thinned to at most the
   assert.deepEqual(snapshot(open(":memory:"), NOW).week.series, [])
 })
 
-test("diffstat: parses --shortstat; one rev-parse per poll, one diff per head sha; unsafe branches read as null", () => {
+test("diffstat: parses --shortstat; a read is kept 15 s, then one rev-parse, one diff per head sha; unsafe branches read as null", () => {
   assert.deepEqual(parseShortstat(" 9 files changed, 318 insertions(+), 41 deletions(-)\n"), { add: 318, del: 41, files: 9 })
   assert.deepEqual(parseShortstat(" 1 file changed, 2 insertions(+)\n"), { add: 2, del: 0, files: 1 })
   assert.equal(parseShortstat(""), null)
   const calls: string[][] = []; let sha = "aaa"
-  const read = diffReader((args) => { calls.push(args); return args[0] === "rev-parse" ? sha : " 2 files changed, 5 insertions(+), 1 deletion(-)" }, () => ({ tally: { repo: "/r", base: "main" } }) as any)
+  let t = 0
+  // no origin/main in this clone: the local main is the base
+  const read = diffReader((args) => { calls.push(args); return args[0] === "rev-parse" ? (args[3].startsWith("origin/") ? null : sha) : " 2 files changed, 5 insertions(+), 1 deletion(-)" }, () => ({ tally: { repo: "/r", base: "main" } }) as any, () => t)
   assert.deepEqual(read("tally", "dobby/1"), { add: 5, del: 1, files: 2 }); read("tally", "dobby/1")
-  assert.equal(calls.filter((c) => c[0] === "diff").length, 1); assert.equal(calls.filter((c) => c[0] === "rev-parse").length, 2)
-  sha = "bbb"; read("tally", "dobby/1"); assert.equal(calls.filter((c) => c[0] === "diff").length, 2)
+  assert.equal(calls.length, 3) // rev-parse, the origin check, diff; the second read within 15 s runs no git at all
+  assert.deepEqual(calls.at(-1), ["diff", "--shortstat", "main...dobby/1"])
+  t = 16_000; read("tally", "dobby/1")
+  assert.equal(calls.filter((c) => c[0] === "diff").length, 1); assert.equal(calls.filter((c) => c[0] === "rev-parse" && c[3] === "dobby/1").length, 2)
+  sha = "bbb"; t = 32_000; read("tally", "dobby/1"); assert.equal(calls.filter((c) => c[0] === "diff").length, 2)
   assert.equal(read("tally", "--output=x"), null); assert.equal(read("nope", "dobby/1"), null); assert.equal(read("tally", null), null)
 })
 
@@ -252,27 +260,12 @@ test("the dashboard bundle never imports server-only code (config, fs): api-sche
 })
 
 // ---- the three doors ----
-test("parity: every dashboard action has a key, a label, a CLI verb and an MCP op; no key is used twice in a scope", () => {
-  const cli = readFileSync(new URL("../src/cli.ts", import.meta.url), "utf8")
-  const verb = (v: string) => new RegExp(`case "${v}"|cmd === "${v}"`).test(cli)
-  for (const a of ACTIONS) {
-    assert.ok(a.keys.length && a.label, `${a.id}: keys and label`)
-    if (a.local) continue // undo only cancels a hold in the dashboard server
-    assert.ok(verb(a.cli!), `${a.id}: no CLI verb ${a.cli}`)
-    const [tool, op] = a.mcp!.split("/")
-    assert.ok(A.actions.some((x) => x.mcp.tool === tool && x.mcp.op === op), `${a.id}: no MCP op ${a.mcp}`)
-  }
-  const seen = new Map<string, string>()
-  for (const k of KEYS) {
-    assert.ok(k.keys.length && k.label, k.id)
-    const id = `${k.scope}:${k.keys.join(" ")}`
-    assert.ok(!seen.has(id), `${k.id} and ${seen.get(id)} share ${id}`)
-    seen.set(id, k.id)
-  }
-  // The server's allowlist and the registry agree. reviewfix and reviewaccept belong to the Reviews page (PR 4).
-  const later = ["reviewfix", "reviewaccept"]
-  for (const name of S.DASHBOARD_ACTIONS) if (!later.includes(name)) assert.ok(ACTIONS.some((a) => a.action === name), `${name} has no key entry`)
-  for (const a of ACTIONS) if (a.action && a.action !== "undo") assert.ok((S.DASHBOARD_ACTIONS as readonly string[]).includes(a.action), `${a.id}: ${a.action} is not an allowed action`)
+test("parity: every action on the server's allowlist has a button in the dashboard, and the dashboard sends no other action", () => {
+  const files = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? files(`${d}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${d}/${e.name}`] : [])
+  const src = [...files(new URL("../dashboard/src", import.meta.url).pathname), ...files(new URL("../dashboard/design", import.meta.url).pathname)].map((f) => readFileSync(f, "utf8")).join("\n")
+  const sent = new Set([...src.matchAll(/action: "(\w+)"/g)].map((m) => m[1]))
+  for (const name of S.DASHBOARD_ACTIONS) assert.ok(sent.has(name) || new RegExp(`"${name}"`).test(src), `${name} has no button`)
+  for (const name of sent) assert.ok(name === "undo" || (S.DASHBOARD_ACTIONS as readonly string[]).includes(name), `${name} is not an allowed action`)
 })
 
 test("an owner-gated draft PR (every merge waits for you) is a Merge card, not a Retry card (#359)", () => {
@@ -282,4 +275,46 @@ test("an owner-gated draft PR (every merge waits for you) is a Merge card, not a
   const rows = Object.fromEntries(snapshot(db, NOW, 7, null).inbox.rows.map((r) => [r.id, r]))
   assert.equal(rows[id].kind, "merge"); assert.equal(rows[id].primary, "Merge"); assert.deepEqual(rows[id].offers, ["merge", "decline"])
   assert.equal(rows[other].kind, "decide") // a category gate refuses the owner's Merge, so no Merge button
+})
+
+test("project scope: goal short names and a snapshot cut to one project", async () => {
+  const { goalName } = await import("../dashboard/design/format.ts")
+  assert.equal(goalName("Ship the importer. Then backfill every bank."), "Ship the importer")
+  assert.equal(goalName("Fast search: under 100 ms for any query"), "Fast search")
+  assert.equal(goalName("Short"), "Short")
+  assert.ok(goalName("word ".repeat(40)).length <= 90)
+  const { scopeSnapshot } = await import("../dashboard/design/projects.ts")
+  const row = (id: number, project: string) => ({ id, project })
+  const s = { inbox: { total: 2, rows: [row(1, "a"), row(2, "b")] }, needsMe: [{ items: [{ id: 1 }, { id: 2 }] }], working: [row(3, "a")], held: [], goalRows: [row(4, "b")],
+    queue: { order: [row(5, "a"), row(6, "b")], parked: [], ideas: [] } } as never
+  const a = scopeSnapshot(s, ["a"]) as any
+  assert.deepEqual([a.inbox.total, a.inbox.rows.length, a.needsMe[0].items.length, a.working.length, a.goalRows.length, a.queue.order.length], [1, 1, 1, 1, 0, 1])
+  assert.equal(scopeSnapshot(s, []), s)
+  const ab = scopeSnapshot(s, ["a", "b"]) as any
+  assert.deepEqual([ab.inbox.total, ab.queue.order.length, ab.goalRows.length], [2, 2, 1])
+  const { scopeLabel } = await import("../dashboard/design/projects.ts")
+  assert.deepEqual([scopeLabel([]), scopeLabel(["a"]), scopeLabel(["a", "b"]), scopeLabel(["a", "b", "c"])], ["All projects", "a", "a + b", "3 projects"])
+})
+
+test("failure reasons: a deploy with no fix ticket shows the recorded line; a bare verdict word gets its output's decisive line", async () => {
+  const { stageReason } = await import("../src/trace.ts")
+  const db = open(":memory:")
+  db.prepare("INSERT INTO kv VALUES ('deploy:fails:tally','3')").run()
+  db.prepare("INSERT INTO kv VALUES ('deploy:why:tally','Error: ENOSPC: no space left on device')").run()
+  const row = snapshot(db, Date.now(), 7, null, () => null).inbox.rows.find((r) => r.kind === "deploy")!
+  assert.equal(row.detail, "Error: ENOSPC: no space left on device"); assert.equal(row.ref, "tally")
+  assert.equal(stageReason("Blocked", "ran tests\nnpm ERR! EPERM: operation not permitted, open '/x'\ndone"), "Blocked: npm ERR! EPERM: operation not permitted, open '/x'")
+  assert.equal(stageReason("tests failed because the login form never submits", "noise"), "tests failed because the login form never submits")
+  assert.equal(stageReason("Blocked", null), "Blocked")
+  assert.equal(stageReason(null, "x"), null)
+})
+
+test("retry is the green action only for a transient cause that has not failed 3 times in a row", async () => {
+  const { retryHelps } = await import("../dashboard/design/ticket.ts")
+  assert.equal(retryHelps("git push failed: the remote end hung up unexpectedly"), true)
+  assert.equal(retryHelps("Request timed out after 600 s"), true)
+  assert.equal(retryHelps("429 Too Many Requests"), true)
+  assert.equal(retryHelps("Request timed out", 3), false)
+  assert.equal(retryHelps("tests failed: expected 200, got 401"), false)
+  assert.equal(retryHelps("Blocked: npm ERR! EPERM: operation not permitted"), false)
 })

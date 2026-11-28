@@ -67,8 +67,9 @@ test("buildBrief: only Mondays add the week; no money in titles", () => {
 test("titles: a path or id fragment never becomes the whole title (the 'work 501' rows)", () => {
   assert.equal(shortTitle("Fix review finding work.ts:501 on tally#12"), "Fix review finding on tally#12")
   assert.equal(shortTitle("Fix review finding src/work.ts:501 on tally#12"), "Fix review finding on tally#12")
-  assert.equal(titleOf("apps/web/501", 9), "Ticket #9")
-  assert.equal(titleOf("501", 9), "Ticket #9")
+  assert.equal(titleOf("apps/web/501", 9), "A ticket") // never a ticket number as a name
+  assert.equal(titleOf("501", 9), "A ticket")
+  assert.equal(titleOf("Sign-in: show the Google button"), "Sign-in: show the Google button") // the whole title, no cut at a colon
 })
 
 test("briefMarkdown: snapshot", () => {
@@ -83,8 +84,8 @@ test("briefMarkdown: snapshot", () => {
     "### Failed", "- tally · Login loop on Safari: out of builds",
     "### Building today", '- tally: 2 queued, next "Recurring reports"',
     "### Paused", "- shopfront paused",
-    `### This week\n${week}`,
-    "### Budget", `Week 58%, on pace to hit the 95% stop, where Dobby stops, resets ${md.match(/resets (\w+ [\d:]+)/)![1]} · 5-hour 31%`,
+    `### This week\n${week}\ntally: 0% of a week · shipped 1: No goal 1 · No goal 100% · rework 0 of 1 (0%)`, // one line per project: spend, shipped per goal, No goal and rework shares
+    "### Budget", `Week 58%, your own use alone is on pace to pass the 50% stop, resets ${md.match(/resets (\w+ [\d:]+)/)![1]} · 5-hour 31%`,
     "", "-# Sent by Dobby · full list on the dashboard: Activity",
   ].join("\n"))
   assert.ok(!/Approve|Decline|buttons/.test(md)) // the buttons stay on the per-ticket pings

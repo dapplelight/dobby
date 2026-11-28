@@ -28,7 +28,7 @@ test("now: building, ready, stuck with reasons, last tick, failing jobs", () => 
   db.prepare("INSERT INTO kv VALUES ('tick:last', ?)").run(String(NOW - 5 * 60_000))
   logCheck(db, "disk", true, "", hoursAgo(3)); logCheck(db, "disk", false, "98% full", hoursAgo(1)); logCheck(db, "launchd", true, "", hoursAgo(1))
   const p = D.nowPanel(db, NOW)
-  assert.deepEqual(p.building.map((b) => [b.title, b.app, b.since]), [["Add dark mode", "tally", "2h"]])
+  assert.deepEqual(p.building.map((b) => [b.title, b.app, b.since]), [["Add dark mode: toggle", "tally", "2h"]])
   assert.equal(p.ready.length, 2)
   assert.deepEqual(p.stuck.map((s) => [s.title, s.reason]), [["Fix import", "merge conflict"]])
   assert.equal(p.lastTickAgo, "5m"); assert.equal(p.lastRunAgo, null)
@@ -61,10 +61,10 @@ test("needs me: grouped by why, one plain action per group, biggest first, title
   assert.ok(g[0].items.every((i) => i.id && i.app === "tally" && i.since === "1h"))
   const by = Object.fromEntries(g.map((x) => [x.reason, x.items.map((i) => i.title)]))
   assert.deepEqual(by, {
-    "Blocked by the guard": ["Add export", "Fix footer"],
+    "Blocked by the guard": ["Add export: csv", "Fix footer"],
     "Waiting on your answer": ["Ship QA browser"],
     "Merge conflict to fix by hand": ["Merge main in"],
-    "Review fix not landing": ["Review found issues"],
+    "Review fix not landing": ["Review found issues: y"],
     "Merged into another ticket": ["Old one"],
     "Something else": ["Odd"],
     "Deploy failing": ["tally: failed 3 times in a row"],
@@ -96,7 +96,7 @@ test("quality: verdicts per day, pass rate by repo (skips and errors are not jud
   rv.run("o/tally", 3, "c", "none", "rule", "skip", 0, hoursAgo(3)); rv.run("o/foreman", 4, "d", "sonnet", "fallback", "pass", 0.1, hoursAgo(4))
   const q = D.quality(db, NOW, 7)
   assert.deepEqual(q.verdictsPerDay.at(-1), { day: "2026-10-20", pass: 2, fail: 1, skip: 1, error: 0 })
-  assert.deepEqual(q.passRateByRepo, [{ repo: "o/tally", pass: 1, total: 2, pct: 50 }, { repo: "o/foreman", pass: 1, total: 1, pct: 100 }])
+  assert.deepEqual(q.passRateByRepo, [{ repo: "o/tally", project: "tally", pass: 1, total: 2, pct: 50 }, { repo: "o/foreman", project: "foreman", pass: 1, total: 1, pct: 100 }])
   assert.equal(q.passPct, 67)
 
   const t1 = ticket(db, { status: "shipped" }), t2 = ticket(db, { status: "shipped" })
@@ -157,7 +157,7 @@ test("reviews: newest first, title from the ticket that holds the PR link, none 
   rv.run("acmeorg/tally", 600, "a", "opus", "rule", "pass", 0.1072, hoursAgo(1)); rv.run("acmeorg/tally", 60, "b", "sonnet", "jev", "fail", 0.05, hoursAgo(2))
   rv.run("acmeorg/tally", 9, "c", null, null, "running", null, hoursAgo(0))
   const r = D.reviews(db)
-  assert.deepEqual(r.map((x) => [x.pr, x.title, x.verdict, x.cost]), [[600, "Fix the thing", "pass", 0.11], [60, null, "fail", 0.05]]) // #60 must not match #600
+  assert.deepEqual(r.map((x) => [x.pr, x.title, x.verdict, x.cost]), [[600, "Fix the thing: details", "pass", 0.11], [60, null, "fail", 0.05]]) // #60 must not match #600
   assert.equal(r[0].url, "https://github.com/acmeorg/tally/pull/600")
 })
 
@@ -171,7 +171,7 @@ test("ticketDetail: ticket, its runs, and the reviews of the PR its note links",
   const rv = db.prepare("INSERT INTO reviews (repo,pr,sha,choice,by,verdict,cost,at) VALUES (?,?,?,?,?,?,?,?)")
   rv.run("other/tally", 600, "a", "opus", "rule", "pass", 0.1072, hoursAgo(2)); rv.run("acmeorg/tally", 6, "b", null, null, "fail", null, hoursAgo(2)); rv.run("acmeorg/tally", 600, "c", null, null, "running", null, hoursAgo(0))
   const d = D.ticketDetail(db, id, NOW)!
-  assert.equal(d.title, "Add dark mode"); assert.equal(d.app, "tally"); assert.equal(d.status, "shipped"); assert.equal(d.updated, "3h")
+  assert.equal(d.title, "Add dark mode: toggle in settings"); assert.equal(d.app, "tally"); assert.equal(d.status, "shipped"); assert.equal(d.updated, "3h")
   assert.deepEqual(d.runs.map((r) => [r.kind, r.ok, r.minutes, r.usd, r.reason]), [["build", false, 2.5, 0.46, "tests failed"], ["build", true, 10, 1.2, null]])
   assert.equal(d.runsUsd, 1.66)
   assert.equal(d.pr?.url, "https://github.com/acmeorg/tally/pull/600")
@@ -273,7 +273,7 @@ test("server: /api/ticket/:id returns the ticket, 404 for unknown or malformed i
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   try {
     const j = await (await fetch(`${base}/api/ticket/${id}`)).json() as any
-    assert.equal(j.title, "Fix import"); assert.equal(j.note, "merge conflict"); assert.deepEqual(j.runs, [])
+    assert.equal(j.title, "Fix import: csv"); assert.equal(j.note, "merge conflict"); assert.deepEqual(j.runs, [])
     for (const bad of ["999", "abc", "1/2", "-1", "99999999999"]) assert.equal((await fetch(`${base}/api/ticket/${bad}`)).status, 404, bad)
     assert.equal((await fetch(`${base}/api/ticket/${id}`, { method: "POST" })).status, 405)
   } finally { server.close() }
@@ -344,4 +344,16 @@ test("dashboard on a busy port: a plain sentence naming the right command, not a
   assert.match(S.listenError(e, 4710, false).message, /dobby dashboard open/)
   const other = Object.assign(new Error("x"), { code: "EACCES" })
   assert.equal(S.listenError(other, 80, false), other)
+})
+
+test("titles and the answer question reach the page whole (UAT 3 Nov: 'Owner', cut questions, raw markdown)", () => {
+  const db = open(":memory:")
+  const long = "Owner: decide whether the reviewer ships as a Claude Code plugin or stays inside Dobby, and say which install path the docs should lead with"
+  ticket(db, { status: "failed", title: long, note: "BLOCKED: needs an answer from the owner: **Copy approval:** the spec says `draft only`.\nOption A or B?" })
+  const g = D.needsMe(db, NOW)
+  assert.equal(g[0].items[0].title, long)
+  const row = D.inbox(db, NOW).rows.find((r) => r.kind === "answer")!
+  assert.equal(row.title, long)
+  assert.equal(row.status, "Copy approval: the spec says draft only.") // one line on the row
+  assert.equal(row.detail, "Copy approval: the spec says draft only.\nOption A or B?") // the whole question, line breaks kept
 })

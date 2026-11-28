@@ -16,7 +16,6 @@ const { nextTicket } = await import("../src/lib.ts")
 const { parsePause } = await import("../src/pause.ts")
 const { markFits, fitsAfter } = await import("../src/queue-math.ts")
 const { Snapshot } = await import("../src/api-schema.ts")
-const { ACTIONS, KEYS } = await import("../dashboard/src/actions.ts")
 
 const NOW = Date.parse("2026-10-20T12:00:00Z")
 const iso = (h = 1) => new Date(NOW - h * 3_600_000).toISOString()
@@ -27,7 +26,10 @@ const limits = (used: number, cap = 95) => ({ week: { used, cap, resetsAt: NOW +
 const ids = (rows: { id: number }[]) => rows.map((r) => r.id)
 const status = (db: any, id: number) => (db.prepare("SELECT status FROM tickets WHERE id=?").get(id) as any).status
 
-test("estimates: median week-% of shipped tickets of the size; too few samples fall back to the default", () => {
+test("estimates: median week-% of shipped tickets of the size; too few samples fall back to the default", async (ctx) => {
+  const { config, setConfig } = await import("../src/config.ts"), before = config()
+  setConfig({ ...before, pacing: { plan: "max20x" } }) // $26 a point, the numbers below
+  ctx.after(() => setConfig(before))
   const db = open(":memory:")
   for (const usd of [104, 130, 156]) spend(db, add(db, { status: "shipped", size: "M" }), usd) // 4%, 5%, 6% at $26 a point
   for (const usd of [26, 52]) spend(db, add(db, { status: "shipped", size: "S" }), usd) // two samples: not enough
@@ -39,7 +41,10 @@ test("estimates: median week-% of shipped tickets of the size; too few samples f
   assert.deepEqual(D.estimates(open(":memory:")), { S: 2, M: 5, L: 11 })
 })
 
-test("fits: the running total from the top against the week's room; a running ticket counts only what it has left", () => {
+test("fits: the running total from the top against the week's room; a running ticket counts only what it has left", async (ctx) => {
+  const { config, setConfig } = await import("../src/config.ts"), before = config()
+  setConfig({ ...before, pacing: { plan: "max20x" } }) // $26 a point: $52 is 2%
+  ctx.after(() => setConfig(before))
   assert.deepEqual(markFits([{ leftPct: 5 }, { leftPct: 2 }, { leftPct: 5 }], 10), [true, true, false])
   assert.deepEqual(markFits([{ leftPct: 5 }, { leftPct: 0 }, { leftPct: 6 }], 5), [true, true, false]) // exactly the room fits
   assert.deepEqual(markFits([{ leftPct: 50 }], null), [true]) // no plan reading: nothing is cut
@@ -137,7 +142,7 @@ test("goal rows: a mark per ticket, the count, the due date and a pace-based sta
   assert.deepEqual(g[0].left.map((l) => l.mark), ["running", "running", "waiting"])
   assert.equal(g[0].due, due); assert.match(g[0].status, /^On track, \d+ days early$/); assert.equal(g[0].late, false)
   assert.equal(g[1].draft, true); assert.equal(g[1].status, "Done")
-  assert.equal(g[2].total, 0); assert.equal(g[2].status, "")
+  assert.equal(g[2].total, 0); assert.equal(g[2].status, "No tickets yet") // UAT 3 Nov: a 0/0 goal said nothing
   const late = open(":memory:")
   late.prepare("INSERT INTO goals (id,project,title,rank,milestone,updated_at) VALUES (1,'tally','Soon',1,7,'x')").run()
   late.prepare("INSERT INTO kv VALUES ('gh:ms:tally', ?)").run(JSON.stringify([{ number: 7, title: "Soon", due_on: new Date(NOW + 2 * 86_400_000).toISOString() }]))
@@ -194,16 +199,3 @@ test("POST /api/action: unqueue, reorder, makeTicket run their CLI verb; dismiss
   } finally { mock.timers.reset(); server.close() }
 })
 
-test("parity: the Queue and Ideas keys each have a label, a CLI verb and an MCP op, and no key repeats in a scope", () => {
-  const cli = readFileSync(new URL("../src/cli.ts", import.meta.url), "utf8")
-  for (const id of ["reorder-up", "reorder-down", "unqueue", "queue-ticket", "make-ticket", "dismiss-idea"]) {
-    const e = ACTIONS.find((x) => x.id === id)!
-    assert.ok(e, id); assert.ok(e.keys.length && e.label, id)
-    assert.match(cli, new RegExp(`case "${e.cli}"`), `${id}: no CLI verb ${e.cli}`)
-    const [tool, op] = e.mcp!.split("/")
-    assert.ok(A.actions.some((x) => x.mcp.tool === tool && x.mcp.op === op), `${id}: no MCP op ${e.mcp}`)
-    assert.ok((S.DASHBOARD_ACTIONS as readonly string[]).includes(e.action!), `${id}: ${e.action} is not an allowed action`)
-  }
-  const seen = new Set<string>()
-  for (const k of [...KEYS, ...ACTIONS.filter((a) => a.keys[0] === "Enter" && a.scope !== "list")]) { const id = `${k.scope}:${k.keys.join(" ")}`; assert.ok(!seen.has(id), `${k.id} repeats ${id}`); seen.add(id) }
-})

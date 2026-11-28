@@ -3,8 +3,9 @@
 // own development) is never updated: it runs whatever is checked out.
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
-import type { DB } from "./db.ts"
+import { kvGet as get, kvSet as set, type DB } from "./db.ts"
 import { ROOT } from "./lib.ts"
+import { noteEvent } from "./stats.ts"
 
 const PKG = "dobby-ai"
 const DAY = 86_400_000
@@ -31,8 +32,6 @@ export const isCheckout = (root = ROOT) => existsSync(`${root}.git`)
 
 type Run = (cmd: string, args: string[]) => { ok: boolean; out: string }
 const sh: Run = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 120_000 }); return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() } }
-const get = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-const set = (db: DB, k: string, v: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
 
 /**
  * The tick's daily check. Returns a log line, or "" when nothing was done. Never throws: a failed check waits a day.
@@ -53,6 +52,7 @@ export function updateCheck(db: DB, o: { auto?: boolean; now?: number; run?: Run
   const busy = (db.prepare("SELECT count(*) n FROM tickets WHERE status='running'").get() as { n: number }).n
   if (busy) { set(db, "update:checked", String(now - DAY + 3_600_000)); return `update: Dobby ${latest} is out; installing after the ${busy} running build(s) finish` } // retry in an hour
   const i = run("npm", ["i", "-g", `${PKG}@${latest}`])
+  noteEvent(db, i.ok ? "update_ok" : "update_fail", now) // a local count for the usage stats
   if (!i.ok) return `update: installing Dobby ${latest} failed: ${i.out.slice(-200)}`
   db.prepare("DELETE FROM kv WHERE k='update:latest'").run()
   return `update: installed Dobby ${latest} (was ${mine}); the next tick runs it`

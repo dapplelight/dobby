@@ -28,7 +28,7 @@ export const WRITE_TOOLS = [
 // plus add/idea (low risk) itself; every other dobby action is a proposal the owner taps (propose-then-tap, owner 20 Oct).
 export const DESK_COMMANDS = ["list", "show", "status", "ideas", "idea", "add"]
 // Denied outright as well, in case a hook answers "allow" (deny rules win whatever a hook returns).
-const DESK_DENY = ["do", "queue", "approve", "decline", "cancel", "run", "pause", "resume", "tick", "company", "scout", "lead", "cos", "pm", "strategize", "dedupe", "init", "onboard",
+const DESK_DENY = ["do", "queue", "approve", "decline", "cancel", "run", "pause", "resume", "tick", "company", "scout", "coach", "lead", "cos", "pm", "strategize", "dedupe", "init", "onboard",
   "review", "review-scan", "touch", "api", "discord", "listen", "dashboard", "graphify", "health", "ask", "usage-sample", "usage-log", "telemetry-serve"]
 export const FRONT_DESK_ARGS = ["--setting-sources", "project", "--allowedTools", ["Read", "Grep", "Glob", ...DESK_COMMANDS.map((c) => `Bash(bin/dobby ${c}:*)`), ...READ_TOOLS].join(","),
   "--disallowedTools", ["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", ...NO_SECRETS, ...DESK_DENY.map((c) => `Bash(bin/dobby ${c}:*)`), ...WRITE_TOOLS].join(",")]
@@ -40,15 +40,18 @@ export const FRONT_DESK_ARGS = ["--setting-sources", "project", "--allowedTools"
 const ACTIONS: { re: RegExp; via: "do" | "top" }[] = [
   { re: /^(queue|approve|decline|cancel) \d+$/i, via: "do" },
   { re: /^deploynow [\w-]+( migrate)?$/i, via: "do" },
-  { re: /^((pause|resume)( everything| all| (builders|reviews|merges|deploys|planning|scout|notify)| project [\w-]+| ticket #?\d+)?|pause status)( for \d{1,3}[mhd])?$/i, via: "do" },
+  { re: /^watch(revert|keep) [\w-]+$/i, via: "do" },
+  { re: /^((pause|resume)( everything| all| (builders|reviews|merges|deploys|planning|coach|scout|notify)| project [\w-]+| ticket #?\d+)?|pause status)( for \d{1,3}[mhd])?$/i, via: "do" },
   { re: /^(reviewfix|reviewaccept) [\w.-]+\/[\w.-]+ \d+$/i, via: "do" },
+  { re: /^(gateallow|gatekeep) [\w.-]+\/[\w.-]+ \d+ \w+$/i, via: "do" },
   { re: /^keepgoing( \d{2,3})?$/i, via: "do" },
-  { re: /^undo-scout [0-9a-f]{7,40}$/i, via: "do" },
+  { re: /^lesson \d+ \S.*$/i, via: "do" },
+  { re: /^undo-(?:scout|coach) [0-9a-f]{7,40}$/i, via: "do" },
   { re: /^run \d+$/i, via: "top" },
   { re: /^company$/i, via: "top" },
 ]
 /** Typed by the owner, still a tap: deploys, migrations and review overrides (owner, 20 Oct). */
-export const typedNeedsTap = (command: string) => /^(deploynow|reviewaccept)\b|\bmigrate\b/i.test(command)
+export const typedNeedsTap = (command: string) => /^(deploynow|watchrevert|reviewaccept|gateallow)\b|\bmigrate\b/i.test(command)
 /** A command proposal's action, or undefined when it is not one the owner can tap (anything else is dropped). */
 export const actionFor = (command: string) => ACTIONS.find((a) => a.re.test(command))
 /** bin/dobby's arguments for an allowed action: `do <words>`, or the CLI command itself (verb lowercased). null = not allowed. */
@@ -182,7 +185,7 @@ export async function sendProposal(db: DB, id: string, exec: Exec = runForeman):
   })
   const sent = r.ok && /^\s*SENT\b/m.test(r.text)
   save(db, id, { ...p, status: sent ? "sent" : "failed" })
-  return sent ? `📤 Sent · ${id} (${p.kind} to ${p.to.join(", ") || "calendar"})` : `🔴 Not sent · ${id}: ${(r.text || r.reason || "no answer").slice(0, 300)}`
+  return sent ? `📤 Sent · ${id} (${p.kind} to ${p.to.join(", ") || "calendar"})` : `🔴 Not sent · draft ${id}: ${(r.text || r.reason || "no answer came back").slice(0, 300)}. The draft is kept; tap Send to try again.`
 }
 
 export function discardProposal(db: DB, id: string): string {

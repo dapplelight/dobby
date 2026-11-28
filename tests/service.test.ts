@@ -11,9 +11,10 @@ const spec: Spec = { exec: ["/usr/bin/node", "--no-warnings", "/opt/my foreman/s
 test("start: refuses without a config file, runs with one", () => {
   const was = process.env.DOBBY_CONFIG
   process.env.DOBBY_CONFIG = `${dir}/nope.json`
-  assert.throws(() => requireConfig(), /dobby migrate/)
+  // init stopping early writes no config: the message says what init needs and to run it again, not "migrate first"
+  assert.throws(() => requireConfig(), /dobby init.*passes? its install and test.*run `dobby init` again/)
   process.env.DOBBY_CONFIG = `${dir}/yes.json`
-  assert.throws(() => requireConfig(), /dobby migrate/)
+  assert.throws(() => requireConfig(), (e: Error) => !/migrate first/.test(e.message) && /dobby migrate/.test(e.message))
   writeFileSync(`${dir}/yes.json`, "{}")
   requireConfig()
   was === undefined ? delete process.env.DOBBY_CONFIG : (process.env.DOBBY_CONFIG = was)

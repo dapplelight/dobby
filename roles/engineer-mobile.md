@@ -1,5 +1,5 @@
 ---
-skills: react-native-best-practices
+skills: react-native-best-practices, diagnosing-bugs
 name: engineer-mobile
 title: Engineer (mobile)
 effort: high

@@ -33,6 +33,7 @@ if [ "${v%%.*}" -lt 24 ] 2>/dev/null; then echo "dobby: Node $v is too old. Inst
 if ! [ -e "$root/node_modules/better-sqlite3/build/Release/better_sqlite3.node" ] && ! [ -e "$root/../better-sqlite3/build/Release/better_sqlite3.node" ]; then
   (cd "$root" && node -e "require('better-sqlite3')" >/dev/null 2>&1) || { echo "dobby: better-sqlite3 is not built. Run npm approve-scripts better-sqlite3 and npm rebuild better-sqlite3 (or reinstall: npm i -g dobby-ai)." >&2; exit 1; }
 fi
-# dist/ is built into the npm package (node will not strip types under node_modules); a dev checkout runs src/ directly.
-if [ -f "$root/dist/cli.js" ]; then exec node --no-warnings "$root/dist/cli.js" "$@"; fi
+# dist/ is built into the npm package (node will not strip types under node_modules); a git checkout (.git: folder, or file in a worktree)
+# always runs src/, so a dist/ left behind by an old npm pack or build can never run stale code (21 Nov: a day of 08:44 code).
+if [ ! -e "$root/.git" ] && [ -f "$root/dist/cli.js" ]; then exec node --no-warnings "$root/dist/cli.js" "$@"; fi
 exec node --no-warnings "$root/src/cli.ts" "$@"

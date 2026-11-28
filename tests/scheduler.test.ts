@@ -31,8 +31,10 @@ test("orphan reset: a live claim stays running; a dead pid or no claim goes back
   assert.equal(resetOrphans(db).length, 1) // claim cleared (build ended): now an orphan
 })
 
-test("scout: once a night in IST (23:30 runs, 05:45 next morning is the same night, 23:30 next day is a new one)", () => {
+test("scout: once a night in IST (23:30 runs, 05:45 next morning is the same night, 23:30 next day is a new one)", async () => {
   const db = open(":memory:")
+  const { config, setConfig } = await import("../src/config.ts")
+  setConfig({ ...config(), coach: { enabled: true } }) // a new install has the Scout off until it is turned on
   const n1 = Date.parse("2026-10-24T23:30:00+05:30"), m1 = Date.parse("2026-10-25T05:45:00+05:30"), n2 = Date.parse("2026-10-25T23:30:00+05:30")
   assert.equal(scoutDue(db, undefined, n1), true)
   db.prepare("INSERT INTO kv VALUES ('scout:last', ?)").run("2026-10-24") // what scout() stores at n1: zonedDay(n1 - 6h)
@@ -45,4 +47,15 @@ test("nextTicket skips a project with paused: true in dobby.md and takes the nex
   const a = add(db, "alpha"), b = add(db, "beta")
   assert.ok(a < b)
   assert.equal(nextTicket(db)?.id, b)
+})
+
+test("nextTicket with the run's seen ids skips a ticket already tried (back in the queue) and moves on to the second ready one", () => {
+  const db = open(":memory:")
+  const first = add(db, "beta"), second = add(db, "beta")
+  const seen = new Set<number>()
+  assert.equal(nextTicket(db, seen)?.id, first)
+  seen.add(first) // tried, failed, requeued: still ready
+  assert.equal(nextTicket(db, seen)?.id, second)
+  seen.add(second)
+  assert.equal(nextTicket(db, seen), undefined) // both tried: nothing left, the worker ends
 })

@@ -43,3 +43,12 @@ export function docsCommand(topic?: string, dir = MANUAL): { out: string; err?: 
   if (!hit) return { out: pageList(ps), err: `No docs page "${topic}". Pages:`, code: 1 }
   return { out: render(readFileSync(`${dir}${hit.name}.md`, "utf8"), hit.name), code: 0 }
 }
+
+/** docs/llms.txt (the index) and docs/llms-full.txt (every page in index order) for the manual in `dir`. `text` replaces a page's file text (the generator passes pages it has just built). */
+export function llmsFiles(dir = MANUAL, text: Record<string, string> = {}): { llms: string; full: string } {
+  const ps = pages(dir)
+  const sections = GROUPS.flatMap((g) => ["", `## ${g}`, "", ...ps.filter((p) => p.group === g).map((p) => `- [${p.title}](manual/${p.name}.md): ${p.summary}`)])
+  const llms = ["# Dobby", "", "> Dobby runs Claude Code on your tickets and opens reviewed pull requests. It is in public beta.", "", "## Set up with Claude Code", "", "Set up Dobby for me: read and follow https://dobby.dapplelight.in/docs/agent-setup.md", ...sections].join("\n") + "\n"
+  const full = ps.map((p) => `<!-- manual/${p.name}.md -->\n${render(text[p.name] ?? readFileSync(`${dir}${p.name}.md`, "utf8"), p.name)}\n`).join("\n")
+  return { llms, full }
+}

@@ -3,9 +3,11 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { open } from "../src/db.ts"
 import { addTicket, getTicket, parseGoals, setTicket, syncGoals } from "../src/lib.ts"
+import { applySet } from "../src/experiments.ts"
+import { baseConfig, withConfig } from "../src/config.ts"
 import { applyPlan } from "../src/graphs/lead.ts"
 
-test("goals: parsed from projects/<app>.md, mirrored with stable ids, every ticket linked", () => {
+test("goals: parsed from projects/<app>.md, mirrored with stable ids; a ticket without a goal stays No goal (goals.assign match)", () => {
   const rules = "## Goal (DRAFT)\nold text\n\n## Goals (yours)\n- DRAFT: Launch on Play\n2. Trust the numbers\n\n## Always ask me\n- not a goal"
   assert.deepEqual(parseGoals(rules), ["DRAFT: Launch on Play", "Trust the numbers"])
   assert.deepEqual(parseGoals("## Goal\nno list"), [])
@@ -14,16 +16,28 @@ test("goals: parsed from projects/<app>.md, mirrored with stable ids, every tick
   assert.equal(getTicket(db, orphan)!.goal, null)
   const [g1, g2] = syncGoals(db, "tally", rules)
   assert.deepEqual([g1.rank, g2.rank, g2.title], [1, 2, "Trust the numbers"])
-  assert.equal(getTicket(db, orphan)!.goal, g1.id) // backfilled to the top goal
-  assert.equal(getTicket(db, addTicket(db, { project: "tally", title: "new" }).id)!.goal, g1.id)
+  assert.equal(getTicket(db, orphan)!.goal, null) // never backfilled to the top goal by default
+  assert.equal(getTicket(db, addTicket(db, { project: "tally", title: "new" }).id)!.goal, null)
   // owner drops "DRAFT:", swaps the order and removes nothing: same ids, new ranks
   const again = syncGoals(db, "tally", "## Goals\n- Trust the numbers\n- Launch on Play")
   assert.deepEqual(again.map((g) => [g.id, g.rank]), [[g2.id, 1], [g1.id, 2]])
   assert.deepEqual(syncGoals(db, "tally", "## Goals\n- Launch on Play").map((g) => g.id), [g1.id]) // the other is dropped
-  // the planner's goal is kept when it is a live goal of this project, else the top goal
+  // the planner's goal is kept when it is a live goal of this project, else No goal
   const a = applyPlan(db, "tally", { promote: [], new: [{ title: "x one", size: "S", goal: g1.id }, { title: "x two", size: "S", goal: 999 }], note: "" })
   const ids = a.created.map((c) => Number(c.match(/· #(\d+)/)![1]))
-  assert.deepEqual(ids.map((id) => getTicket(db, id)!.goal), [g1.id, g1.id])
+  assert.deepEqual(ids.map((id) => getTicket(db, id)!.goal), [g1.id, null])
+})
+
+test("goals.assign top keeps the old way: the goal sync and new tickets link to the top goal; an unknown planner goal is the top goal", async () => {
+  await withConfig(applySet(baseConfig(), { "goals.assign": "top" }), () => {
+    const db = open(":memory:")
+    const orphan = addTicket(db, { project: "tally", title: "before goals" }).id
+    const [g1] = syncGoals(db, "tally", "## Goals\n- Launch on Play\n- Trust the numbers")
+    assert.equal(getTicket(db, orphan)!.goal, g1.id)
+    assert.equal(getTicket(db, addTicket(db, { project: "tally", title: "new" }).id)!.goal, g1.id)
+    const a = applyPlan(db, "tally", { promote: [], new: [{ title: "x two", size: "S", goal: 999 }], note: "" })
+    assert.equal(getTicket(db, Number(a.created[0].match(/· #(\d+)/)![1]))!.goal, g1.id)
+  })
 })
 
 test("engineering manager: signed out, the first of two due runs pings once and stops the rest; no lead-at or em-week-at stamp is left", async () => {
@@ -121,7 +135,7 @@ test("product manager: ranked problems filed to the backlog, only new ideas post
   assert.deepEqual([a.stored, a.prds, a.note], [4, [big], "imports first"])
   assert.equal(getTicket(db, other)!.prd, null)
   const goalsOf = db.prepare("SELECT title, goal FROM ideas WHERE source='pm' AND lens='problem' ORDER BY score DESC").all() as { title: string; goal: number }[]
-  assert.deepEqual(goalsOf.map((x) => x.goal), [g1.id, g2.id, g1.id, g1.id]) // unknown goal = the top goal
+  assert.deepEqual(goalsOf.map((x) => x.goal), [g1.id, g2.id, null, null]) // no or unknown goal = No goal, never the top goal
   assert.equal((await applyCards(db, "tally", "pm", cards, async () => {})).stored, 0) // duplicates skipped
   const projects = { tally: { name: "tally", paused: false, areas: ["import", "budgets"] }, foreman: { name: "foreman", paused: false } } as any
   const at0630 = Date.parse("2026-10-17T01:00:00Z"), at0530 = Date.parse("2026-10-17T00:00:00Z")
@@ -140,7 +154,7 @@ test("program manager: EM splits an L ticket with a PRD, PgM runs it in order, u
   const db = open(":memory:")
   const [g] = syncGoals(db, "tally", "## Goals\n- Launch")
   const big = addTicket(db, { project: "tally", title: "Household sharing v2", size: "L" }).id
-  db.prepare("UPDATE tickets SET status='backlog' WHERE id=?").run(big)
+  db.prepare("UPDATE tickets SET status='backlog', goal=? WHERE id=?").run(g.id, big) // new tickets are No goal by default; the program takes its source ticket's goal
   const split = { from: big, title: "Sharing v2", tickets: [{ title: "Invite link API", size: "S", engineer: "backend" }, { title: "Invite screen", size: "M", engineer: "mobile" }, { title: "Publish the Play Store release" }] }
   assert.match(applyPlan(db, "tally", { promote: [], new: [], note: "", programs: [split] }).skipped.join(), /needs a ticket of a split size \(L\) with a PRD/)
   db.prepare("UPDATE tickets SET prd='first version: invite by link' WHERE id=?").run(big)
@@ -227,7 +241,7 @@ test("budget split: process roles max 20% of spend and throttled first; autonomy
   const out = usageLine(db, idle, Date.now()).split("\n")
   assert.match(out[1], /5-hour \$3\.00, weekly measuring…/)
   assert.match(out[1], /build 90%, pm 50% ⚠️/)
-  assert.match(out[2], /^⚠️ 5-hour window idle: 12% used/)
+  assert.match(out[2], /^⚠️ Your 5-hour Claude window is mostly unused: 12% used/)
   assert.equal(usageLine(db, { ...idle, fiveMsToReset: 4 * 3600_000 }).split("\n").length, 2)
   const base = Date.parse("2020-01-01T00:00:00Z") - 5.5 * 3600_000 // 00:00 IST
   ins.run("a", base + 10 * 3600_000, 3) // 10:00 IST: day
@@ -265,6 +279,21 @@ test("near-duplicate tickets: word overlap picks candidates, Jev says which is t
   assert.equal(await sameWork("Sync uploads retry", near, says(`#${a.id} ${near[0].title}`)), a.id)
   assert.equal(await sameWork("Sync uploads retry", near, says("none")), null)
   assert.equal(await sameWork("Sync uploads retry", near, (async () => { throw new Error("down") }) as any), null) // Jev down: file it
+  // a failed ticket and an open PR count too, and the match is named
+  const failed = addTicket(db, { project: "tally", title: "Compress receipt photos before upload", done_when: "x" })
+  db.prepare("UPDATE tickets SET status='failed' WHERE id=?").run(failed.id)
+  const { openPrs, sameAs, nearName } = await import("../src/jev.ts")
+  const { applyCards } = await import("../src/graphs/product.ts")
+  const prs = await openPrs({ repo: "/nowhere", upstream: "acme/tally" }, (async () => ({ ok: true, out: JSON.stringify([{ number: 9, title: "Add dark theme palette support" }]) })) as any)
+  assert.deepEqual(prs, [{ id: 9, title: "Add dark theme palette support", pr: true }])
+  assert.deepEqual(await openPrs({ repo: "/nowhere", upstream: "acme/tally" }, (async () => ({ ok: false, out: "" })) as any), []) // gh down: no PR candidates
+  const near2 = nearTickets(db, "tally", "Dark theme palette", 6, prs)
+  assert.deepEqual(near2.map((n) => nearName(n)), ["Add dark theme palette support · PR #9"])
+  const twin = await sameAs("Dark theme palette", near2, says("PR #9 Add dark theme palette support"))
+  assert.equal(twin && nearName(twin), "Add dark theme palette support · PR #9")
+  assert.deepEqual(nearTickets(db, "tally", "Compress receipt photos upload").map((n) => n.id), [failed.id])
+  const filed = await applyCards(db, "tally", "pm", [{ type: "problem", title: "Dark theme palette", score: 50 }] as any, async () => {}, async () => twin)
+  assert.deepEqual([filed.stored, filed.twins], [0, ["Dark theme palette: same work as Add dark theme palette support · PR #9"]])
   process.env["JEV_API_KEY"] = prev
 })
 

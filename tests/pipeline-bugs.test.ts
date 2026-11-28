@@ -44,6 +44,41 @@ test("a re-queued ticket starts from origin's branch when fix rounds pushed to i
   assert.equal(g(`${root}/wt2`, "rev-parse", "HEAD").stdout, tip)
 })
 
+test("origin's branch advanced by another run: a rebuild builds on it (local branch gone) or rebases onto it (diverged); the push is never refused", async () => {
+  const { rebaseOntoRemote } = await import("../src/graphs/ticket.ts")
+  const root = mkdtempSync(`${dir}/adv-`)
+  g(root, "init", "-q", "--bare", "-b", "main", "origin.git")
+  g(root, "clone", "-q", `${root}/origin.git`, "repo")
+  g(root, "clone", "-q", `${root}/origin.git`, "other")
+  const repo = `${root}/repo`, other = `${root}/other`
+  const commit = (cwd: string, f: string) => { writeFileSync(`${cwd}/${f}`, f); g(cwd, "add", "."); g(cwd, "commit", "-qm", f) }
+  commit(repo, "a.txt"); g(repo, "push", "-q", "origin", "HEAD:main")
+  const x = { repo, base: "main", install: "true" }
+  const sh = (cmd: string, cwd: string) => { const r = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8" }); return { ok: r.status === 0, out: `${r.stdout}${r.stderr}` } }
+  const advance = (b: string, f: string) => { g(other, "fetch", "-q", "origin"); g(other, "checkout", "-q", "-B", b, `origin/${b}`); commit(other, f); g(other, "push", "-q", "origin", b) }
+  const ship = (b: string, wt: string) => rebaseOntoRemote({ sh, repo, wt, branch: b, verify: async () => ({ ok: true, out: "" }) })
+
+  // 1: local branch deleted, origin's has a conflict-fix commit: the worktree starts on it, the build's commit pushes as a fast-forward
+  g(repo, "checkout", "-qb", "dobby/1"); commit(repo, "built.txt"); g(repo, "push", "-qu", "origin", "dobby/1"); g(repo, "checkout", "-q", "main")
+  advance("dobby/1", "conflict-fix.txt"); g(repo, "branch", "-D", "dobby/1")
+  assert.equal(await setupWorktree(run, { ...x, wt: `${root}/w1`, branch: "dobby/1" }), "")
+  assert.equal(g(`${root}/w1`, "rev-parse", "HEAD").stdout, g(other, "rev-parse", "HEAD").stdout)
+  commit(`${root}/w1`, "rebuilt.txt")
+  assert.equal(await ship("dobby/1", `${root}/s1`), "")
+  assert.equal(g(repo, "push", "origin", "dobby/1").status, 0, "no non-fast-forward refusal")
+
+  // 2: local branch has its own commit, origin moved meanwhile: ship rebases onto it first, then the push is clean
+  g(repo, "worktree", "remove", "--force", `${root}/w1`)
+  g(repo, "checkout", "-qb", "dobby/2", "main"); commit(repo, "one.txt"); g(repo, "push", "-qu", "origin", "dobby/2"); g(repo, "checkout", "-q", "main")
+  advance("dobby/2", "theirs.txt")
+  g(repo, "checkout", "-q", "dobby/2"); commit(repo, "mine.txt"); g(repo, "checkout", "-q", "main")
+  assert.equal(await setupWorktree(run, { ...x, wt: `${root}/w2`, branch: "dobby/2" }), "")
+  assert.equal(await ship("dobby/2", `${root}/s2`), "")
+  const out = g(repo, "push", "origin", "dobby/2")
+  assert.equal(out.status, 0, out.stderr)
+  assert.equal(g(repo, "ls-tree", "--name-only", "origin/dobby/2").stdout.split("\n").filter((f) => /theirs|mine/.test(f)).length, 2, "both runs' work is on the pushed branch")
+})
+
 test("prepare fetches through the injected net runner (lock + timeout), never the plain one", async () => {
   const root = mkdtempSync(`${dir}/net-`)
   g(root, "init", "-q", "--bare", "-b", "main", "origin.git")
@@ -101,13 +136,22 @@ test("cancel can stop the builder: claude runs in its own process group recorded
   assert.equal((db.prepare("SELECT COUNT(*) n FROM kv WHERE k LIKE 'pgid:77:%'").get() as { n: number }).n, 0)
 })
 
-test("a claim whose pid was reused by a newer process is dead", () => {
+// a builder's sandbox can block ps; with no start time claimAlive cannot tell a reused pid from the holder and keeps the claim
+const psStartTime = !!spawnSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).stdout?.trim()
+
+test("a claim held by its live process is alive; no claim is dead", () => {
   const c = spawn("sleep", ["5"], { stdio: "ignore" })
   try {
     assert.equal(claimAlive(`${c.pid}:${Date.now() + 1000}`), true) // claim written after the process started: the holder
-    assert.equal(claimAlive(`${c.pid}:${Date.now() - 3_600_000}`), false) // process started long after the claim: a reused pid
     assert.equal(claimAlive(`${process.pid}:${Date.now()}`), true)
     assert.equal(claimAlive(undefined), false)
+  } finally { c.kill() }
+})
+
+test("a claim whose pid was reused by a newer process is dead", { skip: !psStartTime && "ps -o lstart unavailable here" }, () => {
+  const c = spawn("sleep", ["5"], { stdio: "ignore" })
+  try {
+    assert.equal(claimAlive(`${c.pid}:${Date.now() - 3_600_000}`), false) // process started long after the claim: a reused pid
   } finally { c.kill() }
 })
 

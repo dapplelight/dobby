@@ -39,6 +39,11 @@ test("classify: migrations come from the changed files and their SQL, never from
   assert.deepEqual(S.sqlFromDiff("diff --git a/m/1.sql b/m/1.sql\n--- a/m/1.sql\n+++ b/m/1.sql\n+CREATE TABLE a (x int);\n diff --git a/src/a.ts b/src/a.ts\n").map((x) => x.path), ["m/1.sql"])
 })
 
+test("classify: an undefined path in the changed files does not crash (#1489)", async () => {
+  const r = await S.classify({ text: "Add a button", files: ["src/a.ts", undefined as unknown as string] }, { safety: cfg({ classifier: "none" }) })
+  assert.deepEqual(r.categories, [])
+})
+
 test("presets and overrides: strict, balanced, autonomous, rules on top, a repo file can only tighten", () => {
   assert.equal(S.resolve(cfg({ preset: "strict" })).deploys, "owner")
   const b = S.resolve(base)
@@ -165,7 +170,7 @@ test("an owner outcome (data migration): no fix ticket, the ticket leaves 'fixin
   assert.equal(t.status, "failed")
   assert.match(t.note ?? "", /^needs you: Needs your decision: migrations\.data/)
   assert.equal(pings.length, 1)
-  assert.match(pings[0], /Needs you ·[\s\S]*migrations\.data[\s\S]*Decide:/)
+  assert.match(pings[0], /Needs you ·[\s\S]*migrations\.data[\s\S]*decide:/)
   assert.equal((db.prepare("SELECT COUNT(*) n FROM tickets WHERE title LIKE 'Fix review findings%'").get() as { n: number }).n, 0)
   await rv.fixReview(db, "ownerdev/tally", 7, d, { tally: project("tally") }) // a second tap or scan: no second card
   assert.equal(pings.length, 1)

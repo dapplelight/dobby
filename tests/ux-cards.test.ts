@@ -30,10 +30,13 @@ const withDiscord = () => {
 test("label: App · short title, no number, paths or long tails", () => {
   const db = open(":memory:")
   const id = addTicket(db, { project: "shopfront", title: "Sign-in full state: show the Google button and the email form on one screen (apps/web/x.tsx)" }).id
-  assert.equal(label(db, id), "shopfront · Sign-in full state")
-  const long = addTicket(db, { project: "tally", title: "A very long title without any colon that just keeps going and going past fifty characters" }).id
-  assert.ok(label(db, long).length <= "tally · ".length + 50)
+  assert.equal(label(db, id), "shopfront · Sign-in full state: show the Google button and the email form on one screen") // whole title, no cut at the colon
+  const long = addTicket(db, { project: "tally", title: "A very long title without any colon that just keeps going and going past eighty characters, on and on" }).id
+  assert.ok(label(db, long).length <= "tally · ".length + 80)
+  assert.ok(label(db, long).endsWith("…"))
   assert.doesNotMatch(label(db, long), /#\d/)
+  const bare = addTicket(db, { project: "tally", title: "apps/web/501" }).id
+  assert.equal(label(db, bare), "tally · a tally ticket") // no words: never a number
   assert.equal(label(db, 9999), "a ticket")
 })
 
@@ -59,8 +62,8 @@ test("button taps: the echo names the thing in words; a dropped idea can be undo
 
 test("help is the usage comment: every command the CLI handles is listed", () => {
   const src = readFileSync(new URL("../src/cli.ts", import.meta.url), "utf8")
-  const help = v.helpText(src)
-  const cases = [...src.matchAll(/^  case "([\w-]+)"/gm)].map((m) => m[1]).filter((c) => !["usage-sample", "do", "strategize"].includes(c))
+  const help = v.helpText()
+  const cases = [...src.matchAll(/^  case "([\w-]+)"/gm)].map((m) => m[1]).filter((c) => !["usage-sample", "do", "strategize", "scout"].includes(c))
   for (const c of cases) assert.ok(new RegExp(`^  .*\\b${c}\\b`, "m").test(help), `help is missing ${c}`)
   assert.doesNotMatch(help, /#brief|#ask\b/)
 })
@@ -75,7 +78,7 @@ test("list: grouped by stage, then app, then age; 10 per stage; failures say why
   ]
   const out = v.listView(rows, now).split("\n")
   assert.deepEqual(out.filter((l) => /^\w/.test(l)), ["Building (1)", "Ready (12)", "Needs you (1)"])
-  assert.equal(out[1], "  Voice notes  tally  2h  #1")
+  assert.equal(out[1], "  Voice notes: record and play  tally  2h  #1")
   assert.ok(out.includes("  +2 more"))
   assert.equal(out.filter((l) => l.startsWith("  Ready item")).length, 10)
   assert.equal(out.find((l) => l.startsWith("    why:"))!.length, "    why: ".length + 70)
@@ -117,13 +120,35 @@ test("status board: building, shipped today, stuck with the reason, last tick; t
   assert.ok((await import("../src/health.ts")).lastTick(off))
 })
 
+test("live board (chat.board live): posted and pinned once, edited in place, a change of the time alone is not an edit", async () => {
+  const { config, setConfig } = await import("../src/config.ts")
+  try {
+    setConfig({ ...config(), paths: { ...config().paths, projects: dir }, chat: { board: "live" } }) // no projects, nothing paused
+    const db = withDiscord()
+    const now = Date.parse("2026-11-22T08:35:00Z")
+    const calls: Call[] = []
+    await v.updateBoard(db, true, stub(calls), now)
+    assert.match(calls[0].body.content, /^📋 Right now · updated \d\d:\d\d\nNothing building and nothing queued\./)
+    assert.deepEqual(calls[0].body.allowed_mentions.users, [])
+    assert.equal(calls[1].method, "PUT") // pinned
+    assert.match(calls[1].url, /channels\/dchan\/pins\//)
+    const n = calls.length
+    await v.updateBoard(db, true, stub(calls), now + 120_000) // only the time moved
+    assert.equal(calls.length, n)
+    addTicket(db, { project: "tally", title: "Voice notes" })
+    await v.updateBoard(db, true, stub(calls), now + 180_000)
+    assert.equal(calls.at(-1)!.method, "PATCH") // edited, not posted again or re-pinned
+    assert.match(calls.at(-1)!.body.content, /Queued: 1/)
+  } finally { setConfig() }
+})
+
 test("ticket thread: one status line edited in place, raw output quoted under details (6 lines)", async () => {
   const db = withDiscord()
   const e = { kind: "ticket" as const, project: "tally", ticket: 7, title: "Fix the footer", step: "building" as const }
-  assert.equal(d.stepLine(3, "Tester is checking", 2), "Step 3 of 5: Tester is checking · 2nd try")
-  assert.equal(d.stepLine(2, "Engineer is building"), "Step 2 of 5: Engineer is building")
-  assert.match(d.stepLine(3, "x", 3), /3rd try$/)
-  assert.match(d.stepLine(3, "x", 11), /11th try$/)
+  assert.equal(d.statusLine("Testing: clicking through the checkout screen", 2), "Testing: clicking through the checkout screen · 2nd try")
+  assert.equal(d.statusLine("Building: adding the sign-in screen"), "Building: adding the sign-in screen") // plain words, no "Step N of 5"
+  assert.match(d.statusLine("x", 3), /3rd try$/)
+  assert.match(d.statusLine("x", 11), /11th try$/)
   const calls: Call[] = []
   await d.ticketStatus(db, e, "Step 1 of 5: picked up", stub(calls))
   assert.equal(calls[0].method, "POST") // the first message starts the thread

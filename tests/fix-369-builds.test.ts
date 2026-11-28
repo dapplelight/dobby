@@ -77,5 +77,6 @@ test("a lockfile goes in when the ticket changed package.json", async () => {
 test("an API-key pause ping offers no plan-window buttons", async () => {
   const { keepGoingCaps } = await import("../src/lib.ts")
   assert.deepEqual(keepGoingCaps(50, true), [])
-  assert.deepEqual(keepGoingCaps(75, false), [80, 90, 100])
+  assert.deepEqual(keepGoingCaps(75, false), [80, 90]) // never 100: Claude's extra usage starts there
+  assert.deepEqual(keepGoingCaps(90, false), [])
 })

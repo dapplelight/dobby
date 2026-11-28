@@ -82,7 +82,7 @@ test("taking a ticket over pauses it; resuming hands it back; pause status lists
 })
 
 test("ideas: a seed is noted and listed", () => {
-  assert.match(run("idea", "tally", "show a yearly summary"), /noted; the Product Manager develops it on its next run/)
+  assert.match(run("idea", "tally", "show a yearly summary"), /Saved\. The Product Manager turns it into a ticket on its next run/)
   assert.match(run("ideas", "tally"), /show a yearly summary/)
   assert.equal(run("ideas", "shopfront").trim(), "")
 })

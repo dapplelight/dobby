@@ -10,10 +10,11 @@
 // and keeps the run's note in kv for the Engineering Manager and the Chief of Staff.
 import { defaultSize, isSize, largeSizes, sqlList } from "../sizes.ts"
 import { paused } from "../pause.ts"
+import { config } from "../config.ts"
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph"
-import type { DB } from "../db.ts"
+import { kvGet, kvSet, type DB } from "../db.ts"
 import { platform, type Platform } from "../chat/platform.ts"
-import { nearTickets, sameWork } from "../jev.ts"
+import { nearTickets, sameAs, openPrs, nearName, type Near } from "../jev.ts"
 import { clip } from "../notify.ts"
 import { readOnlyDir, addTicket, claude, company, goalFor, goalsText, istDay, ist, isDuplicate, loadProjects, loadRole, setTicket, syncGoals, type Project, type Ticket } from "../lib.ts"
 
@@ -25,8 +26,6 @@ const POSTS: Record<Mode, number> = { pm: 2, area: 0 } // new ideas only: at mos
 const MAX_PRDS = 2
 
 const postIdea: Platform["postIdea"] = async (i) => (await platform()).postIdea(i)
-const kvGet = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-const kvSet = (db: DB, k: string, v: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
 
 /** The run's JSON lines, strictly: unknown shapes are dropped. */
 export function parseCards(text: string): Card[] {
@@ -43,15 +42,18 @@ export function parseCards(text: string): Card[] {
 }
 
 /** Problems (best score first) become backlog tickets for the Engineering Manager; new ideas are stored and posted; PRDs go into this project's L tickets that have none. */
-export async function applyCards(db: DB, project: string, mode: Mode, cards: Card[], post: typeof postIdea = postIdea, twin: (title: string) => Promise<number | null> = async () => null) {
+export async function applyCards(db: DB, project: string, mode: Mode, cards: Card[], post: typeof postIdea = postIdea, twin: (title: string) => Promise<Near | null> = async () => null) {
   const now = new Date().toISOString()
   const ins = db.prepare("INSERT INTO ideas (project,title,source,lens,why,evidence,size,experiment,score,goal,status,created_at) VALUES (?,?,?,'problem',?,?,?,?,?,?,'proposed',?) RETURNING id")
   const problems = cards.filter((c): c is Problem => c.type === "problem").sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))
   const known = (x: unknown) => (isSize(x) ? x : null)
   let stored = 0
+  const twins: string[] = []
   for (const p of problems) {
     const title = p.title.trim().slice(0, 200)
-    if (isDuplicate(db, project, title) || (await twin(title))) continue
+    if (isDuplicate(db, project, title)) continue
+    const same = await twin(title)
+    if (same) { twins.push(`${title}: same work as ${nearName(same)}`); continue }
     const score = Math.max(0, Math.min(100, Number(p.score) || 0))
     const { id } = ins.get(project, title, mode, p.why ?? null, p.evidence ?? null, known(p.size), p.experiment ?? null, score, goalFor(db, project, p.goal), now) as { id: number }
     const t = addTicket(db, { project, title, done_when: p.experiment ?? "", size: known(p.size) ?? defaultSize(), priority: score, goal: goalFor(db, project, p.goal) })
@@ -75,12 +77,12 @@ export async function applyCards(db: DB, project: string, mode: Mode, cards: Car
     if (t) setTicket(db, t.id, { prd: c.prd.trim().slice(0, 12_000) }), prds.push(t.id)
   }
   const note = cards.find((c): c is { type: "note"; text: string } => c.type === "note")?.text ?? ""
-  return { stored, posted, prds, note }
+  return { stored, posted, prds, note, twins }
 }
 
 /** Apps with areas (not paused) whose PM has not run today, from 06:00 IST. */
 export function pmDue(db: DB, projects: Record<string, Project>, now = Date.now()): Project[] {
-  if (ist(now).getUTCHours() < 6) return []
+  if (ist(now).getUTCHours() < (config().pm?.hour ?? 6)) return []
   return Object.values(projects).filter((p) => !p.paused && !paused(db, { kind: "planning", project: p.name }) && p.areas?.length && kvGet(db, `pm-at:${p.name}`) !== istDay(now))
 }
 /** After today's PM run: one Area PM run per app per day. */
@@ -146,11 +148,13 @@ export function buildProductGraph(db: DB, post: typeof postIdea = postIdea) {
   }
 
   const apply = async (s: S): Promise<Partial<S>> => {
-    const a = await applyCards(db, s.project, s.mode, s.cards, post, loadProjects()[s.project]?.jev ? (t) => sameWork(t, nearTickets(db, s.project, t)) : undefined)
+    const p = loadProjects()[s.project]
+    const prs = p?.jev && s.cards.some((c) => c.type === "problem") ? await openPrs(p) : []
+    const a = await applyCards(db, s.project, s.mode, s.cards, post, p?.jev ? (t) => sameAs(t, nearTickets(db, s.project, t, 6, prs)) : undefined)
     if (s.mode === "pm") db.prepare("UPDATE ideas SET status='proposed' WHERE project=? AND status='new' AND source='you'").run(s.project) // seeds were developed
     if (a.note) kvSet(db, s.mode === "pm" ? `pm:${s.project}:${istDay()}` : `area:${s.project}:${istDay()}:${s.area}`, a.note)
     const who = s.mode === "pm" ? "Product Manager" : `Product Manager (${s.area})`
-    return { result: `${who} · ${s.project}: ${a.stored} problem(s) to the backlog, ${a.posted} new idea(s) posted${a.prds.length ? `, PRD for #${a.prds.join(", #")}` : ""}${s.why ? ` (${s.why})` : ""}${a.note ? `\nnote: ${a.note}` : ""}` }
+    return { result: `${who} · ${s.project}: ${a.stored} problem(s) to the backlog, ${a.posted} new idea(s) posted${a.prds.length ? `, PRD for #${a.prds.join(", #")}` : ""}${s.why ? ` (${s.why})` : ""}${a.twins.length ? `\nskipped as repeats: ${a.twins.join("; ")}` : ""}${a.note ? `\nnote: ${a.note}` : ""}` }
   }
 
   return new StateGraph(State)

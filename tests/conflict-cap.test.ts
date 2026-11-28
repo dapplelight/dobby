@@ -1,7 +1,7 @@
 // Issue 365: conflict probe, spend reservation, install prose, retry of a ticket whose PR was closed by hand. Offline, injected runners.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { test } from "node:test"
 
@@ -10,7 +10,7 @@ process.env.DOBBY_DIR = `${dir}/data`
 process.env.DOBBY_SECRETS = `${dir}/none`
 const { open, logRun } = await import("../src/db.ts")
 const { addTicket, buildEstimate, runEndText, getTicket, installCmd, setTicket, spendAllows } = await import("../src/lib.ts")
-const { baseConflicts, catchUpBase, lockChanged } = await import("../src/graphs/ticket.ts")
+const { baseConflicts, catchUpBase, fileList, lockChanged, resetInstallLocks } = await import("../src/graphs/ticket.ts")
 const { run } = await import("../src/graphs/review.ts")
 const { retryText, showText, listText } = await import("../src/actions.ts")
 
@@ -133,4 +133,110 @@ test("catchUpBase (#907): a branch behind base with no conflict is merged and bu
   assert.deepEqual(catchUpBase(run, repo, "main"), ["a.txt"])
   assert.equal(g(repo, "rev-parse", "HEAD").stdout.trim(), head, "a conflict changes nothing")
   assert.notEqual(g(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").status, 0, "no merge left open")
+})
+
+test("resetInstallLocks: a lockfile the install rewrote no longer blocks the base merge", () => {
+  const g = (cwd: string, ...a: string[]) => spawnSync("git", a, { cwd, encoding: "utf8" })
+  const repo = mkdtempSync(`${tmpdir()}/dobby-rl-`)
+  g(repo, "init", "-q", "-b", "main"); g(repo, "config", "user.name", "t"); g(repo, "config", "user.email", "t@t")
+  const commit = (f: string, text: string) => { writeFileSync(`${repo}/${f}`, text); g(repo, "add", "."); g(repo, "commit", "-qm", text) }
+  commit("bun.lock", "lock\n"); commit("a.txt", "a\n"); g(repo, "update-ref", "refs/remotes/origin/main", "main")
+  g(repo, "checkout", "-qb", "work"); commit("mine.txt", "mine\n")
+  g(repo, "checkout", "-q", "main"); commit("bun.lock", "lock2\n"); g(repo, "update-ref", "refs/remotes/origin/main", "main"); g(repo, "checkout", "-q", "work")
+  writeFileSync(`${repo}/bun.lock`, "rewritten by install\n"); writeFileSync(`${repo}/mine.txt`, "builder edit\n")
+  assert.deepEqual(catchUpBase(run, repo, "main"), [])
+  assert.notEqual(g(repo, "merge-base", "--is-ancestor", "origin/main", "HEAD").status, 0, "without the reset the dirty lockfile blocks the merge")
+  assert.deepEqual(resetInstallLocks(run, repo), ["bun.lock"])
+  assert.equal(readFileSync(`${repo}/mine.txt`, "utf8"), "builder edit\n", "only lockfiles are reset")
+  g(repo, "checkout", "--", "mine.txt")
+  assert.deepEqual(catchUpBase(run, repo, "main"), [])
+  assert.equal(g(repo, "merge-base", "--is-ancestor", "origin/main", "HEAD").status, 0, "base is merged")
+  assert.equal(readFileSync(`${repo}/bun.lock`, "utf8"), "lock2\n")
+})
+
+test("fileList: backticked, first 5 then 'and N more', placeholder in plain words", () => {
+  assert.equal(fileList(["a.ts", "b.ts"]), "`a.ts`, `b.ts`")
+  assert.equal(fileList(["1", "2", "3", "4", "5", "6", "7"]), "`1`, `2`, `3`, `4`, `5` and 2 more")
+  assert.equal(fileList(["(unknown files)"]), "files git could not name")
+})
+
+test("retry.mergeFirst: a reviewed, mergeable PR only merges; behind or conflicting rebases; no PR builds as today", async () => {
+  const { retryTicket } = await import("../src/actions.ts")
+  const { config, setConfig } = await import("../src/config.ts")
+  const base = config()
+  setConfig({ ...base, paths: { ...base.paths, projects: mkdtempSync(`${tmpdir()}/dobby-none-`) } }) // queueText reads the projects folder: an empty one
+  const db = open(":memory:")
+  const projects = { shop: { name: "shop", repo: "/x/shop" } } as never
+  const URL = "https://github.com/acme/shop/pull/14"
+  const mk = () => { const id = addTicket(db, { project: "shop", title: "Add range" }).id; setTicket(db, id, { status: "failed", branch: `dobby/${id}` }); return id }
+  const review = (sha: string, verdict = "pass") => db.prepare("INSERT OR REPLACE INTO reviews (repo,pr,sha,verdict,at) VALUES ('acme/shop',14,?,?,?)").run(sha, verdict, new Date().toISOString())
+  const view = (o: Record<string, unknown>) => ({ state: "OPEN", url: URL, number: 14, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", headRefOid: "a".repeat(40), headRefName: "dobby/1", baseRefName: "main", createdAt: "2999-01-01T00:00:00Z", ...o })
+  let landedAs = "OPEN" // what GitHub says the PR state is after a land attempt
+  const runner = (pr: unknown, calls: string[]) => (cmd: string, args: string[]) => {
+    calls.push(`${cmd} ${args.slice(0, 2).join(" ")}`)
+    if (cmd === "git") return { ok: true, out: "git@github.com:acme/shop.git" }
+    if (args.includes("-q")) return { ok: true, out: landedAs }
+    if (args[1] === "view") return pr ? { ok: true, out: JSON.stringify(pr) } : { ok: false, out: "no pull requests found" }
+    return { ok: true, out: "" }
+  }
+  const fakes = () => { const log: string[] = []; return { log, d: { projects: () => projects, land: async (_db: unknown, repo: string, pr: number) => (log.push(`land ${repo}#${pr}`), landedAs = "MERGED", "merged"), rebase: async (_db: unknown, _p: unknown, slug: string, x: { number: number }) => (log.push(`rebase ${slug}#${x.number}`), "pushed") } as never } }
+
+  // mergeable + review passed on this head: merge step only, the ticket is not queued for a build
+  const a = mk(), fa = fakes(), ca: string[] = []
+  review("a".repeat(40))
+  assert.match(await retryTicket(db, a, fa.d, runner(view({}), ca)), /only the merge step runs.*merged/)
+  assert.deepEqual(fa.log, ["land acme/shop#14"])
+  assert.equal(getTicket(db, a)!.status, "failed", "no build queued")
+  assert.ok(!ca.some((c) => /pr (close|reopen)|worktree/.test(c)), ca.join(";"))
+
+  // red CI: the merge does not land (PR stays open), so retry rebuilds instead of trying the same merge again
+  const g = mk(), lg: string[] = []
+  landedAs = "OPEN"
+  const dg = { projects: () => projects, land: async (_db: unknown, repo: string, pr: number) => (lg.push(`land ${repo}#${pr}`), "check failed: ci. PR left open."), rebase: async () => "pushed" } as never
+  const outG = await retryTicket(db, g, dg, runner(view({}), []))
+  assert.deepEqual(lg, ["land acme/shop#14"])
+  assert.doesNotMatch(outG, /only the merge step runs/)
+  assert.equal(getTicket(db, g)!.status, "ready", "rebuild queued, not stuck")
+
+  // the merge is only waiting (paused, slow CI): the automerge key stays for the sweep, so retry neither rebuilds nor claims a merge
+  const h = mk(), lh: string[] = []
+  landedAs = "OPEN"
+  const keyH = "automerge:acme/shop#14"
+  db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(keyH, JSON.stringify({ ticket: h }))
+  const dh = { projects: () => projects, land: async () => (lh.push("land"), "merges paused; it lands after resume"), rebase: async () => "pushed" } as never
+  const outH = await retryTicket(db, h, dh, runner(view({}), []))
+  assert.match(outH, /merge sweep keeps trying.*lands after resume/)
+  assert.equal(getTicket(db, h)!.status, "failed", "no rebuild while the sweep owns the merge")
+  db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(keyH, JSON.stringify({ ticket: h, failed: "a".repeat(40) })) // the land failed on this head: rebuild
+  await retryTicket(db, h, dh, runner(view({}), []))
+  assert.equal(getTicket(db, h)!.status, "ready")
+  db.prepare("DELETE FROM kv WHERE k=?").run(keyH)
+
+  // conflicting (and behind): the rebase path, no build
+  for (const o of [{ mergeable: "CONFLICTING" }, { mergeStateStatus: "BEHIND" }]) {
+    const b = mk(), fb = fakes()
+    assert.match(await retryTicket(db, b, fb.d, runner(view(o), [])), /rebased instead of rebuilt.*pushed/)
+    assert.deepEqual(fb.log, ["rebase acme/shop#14"])
+    assert.equal(getTicket(db, b)!.status, "failed")
+  }
+
+  // the head was not reviewed (a newer push): retry goes on as before
+  const c = mk(), fc = fakes()
+  await retryTicket(db, c, fc.d, runner(view({ headRefOid: "b".repeat(40) }), []))
+  assert.deepEqual(fc.log, [])
+  assert.equal(getTicket(db, c)!.status, "ready")
+
+  // no PR: builds as today
+  const e = mk(), fe = fakes()
+  await retryTicket(db, e, fe.d, runner(null, []))
+  assert.deepEqual(fe.log, [])
+  assert.equal(getTicket(db, e)!.status, "ready")
+
+  // retry.mergeFirst false: as before even with a reviewed mergeable PR
+  setConfig({ ...config(), retry: { mergeFirst: false } })
+  const f = mk(), ff = fakes()
+  await retryTicket(db, f, ff.d, runner(view({}), []))
+  assert.deepEqual(ff.log, [])
+  assert.equal(getTicket(db, f)!.status, "ready")
+  setConfig()
 })

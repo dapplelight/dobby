@@ -2,7 +2,7 @@
 // plus a timer for the hourly and daily ones). Installed and removed with argument-array commands, never a shell.
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir, userInfo } from "node:os"
+import { release, tmpdir, userInfo } from "node:os"
 import { delimiter, dirname } from "node:path"
 import { LABEL, plan, recordedDir, sameInstall, service, UNIT } from "./service.ts"
 
@@ -136,7 +136,7 @@ const picked = (o: { only?: string[]; discord?: boolean }) => (o.only ? JOBS.fil
 /** What install says for the listener when Discord is not set up: it would exit at once and restart every minute, so it is not installed. */
 export const LISTENER_SKIPPED = "skipped: Discord is not set up. Run dobby discord, then dobby jobs install"
 /** `only`: these job names (dobby add dashboard); default all six. `env`/`node`: the shell and node that install the jobs (default: this process). */
-type Opts = { discord?: boolean; bin: string; home: string; uid: number; only?: string[]; os?: NodeJS.Platform; run?: Run; dry?: boolean; log?: (s: string) => void; sleepMs?: (ms: number) => void; env?: NodeJS.ProcessEnv; node?: string; user?: string; startPid?: number }
+type Opts = { discord?: boolean; bin: string; home: string; uid: number; only?: string[]; os?: NodeJS.Platform; run?: Run; dry?: boolean; log?: (s: string) => void; sleepMs?: (ms: number) => void; env?: NodeJS.ProcessEnv; node?: string; user?: string; startPid?: number; wsl?: boolean }
 type Row = { name: string; ok: boolean; detail: string }
 /** A bin/dobby inside the npx, bunx or pnpm dlx cache or the temp folder is gone after a cache clean or a reboot: jobs must not point there. */
 export const ephemeral = (path: string, tmp: string[] = [tmpdir(), realpathOr(tmpdir())]) => /[\\/](_npx|dlx|bunx-[^\\/]*)[\\/]/.test(path) || tmp.some((t) => path.startsWith(`${t.replace(/\/$/, "")}/`))
@@ -249,7 +249,7 @@ function installUnits(o: Opts, run: Run, log: (s: string) => void): Row[] {
     return rows
   }
   // no user bus (WSL2 without systemd, a container, su or ssh without a session): nothing below can work
-  if (!run("systemctl", ["--user", "show-environment"]).ok) return failAll(JOBS, "no systemd user session here. Run dobby start in tmux, or turn systemd on (in WSL2: systemd=true under [boot] in /etc/wsl.conf, then wsl --shutdown)")
+  if (!run("systemctl", ["--user", "show-environment"]).ok) return failAll(JOBS, `no systemd user session here. Run dobby start in tmux, or ${(o.wsl ?? /microsoft/i.test(release())) ? "turn systemd on (in WSL2: systemd=true under [boot] in /etc/wsl.conf, then wsl --shutdown)" : `log in with a full session (not su or a bare ssh command), or run: sudo loginctl enable-linger ${o.user ?? process.env.USER ?? userInfo().username}, then log in again`}`)
   const bad = preflight(o, run, ctx, `${o.home}/.local/bin:/usr/local/bin:/usr/bin:/bin`)
   if (bad) return failAll(JOBS, bad)
   mkdirSync(`${o.home}/.local/share/dobby/logs`, { recursive: true }), mkdirSync(unitDir(o.home), { recursive: true })
