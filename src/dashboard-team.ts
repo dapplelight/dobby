@@ -5,10 +5,10 @@ import { homedir } from "node:os"
 import { dirname, resolve, sep } from "node:path"
 import { config, privateConfigPath } from "./config.ts"
 import { needsMe } from "./dashboard.ts"
-import type { DB } from "./db.ts"
+import { MERGED, type DB } from "./db.ts"
 import { parseDoc, ROOT } from "./lib.ts"
 import { pauseList, type Kind } from "./pause.ts"
-import { weekPoints } from "./savings.ts"
+import { spendPage, type Billing, type Limits } from "./spend.ts"
 
 export const ROLES_DIR = `${ROOT}roles` // the built-in roles: inside the package, so an upgrade replaces them
 /** The owner's edited roles: <config dir>/roles/<name>.md, next to config.json, so an upgrade keeps them. loadRole reads one before the built-in. */
@@ -21,9 +21,9 @@ const NAME = /^[a-z][a-z0-9-]{0,40}$/
 export const MAX_ROLE = 8000 // the dashboard's request body is 10 KB
 
 /** The pause target that really stops a role's runs (src/pause.ts). Roles with none have no Pause button. */
-export const ROLE_PAUSE: Record<string, Kind> = { builder: "builders", reviewer: "reviews", lead: "planning", "product-manager": "planning", "area-pm": "planning", "program-manager": "planning", scout: "scout" }
-/** The runs.kind values a role writes (src/agents.ts KIND_ROLE, reversed), for its share of the week. */
-const KINDS_OF: Record<string, string[]> = { builder: ["build"], checker: ["check"], reviewer: ["review", "review-chat"], designer: ["design"], "product-manager": ["pm"], "area-pm": ["area-pm"], "chief-of-staff": ["cos"], brainstorm: ["brainstorm"], onboarder: ["onboard"], lead: ["lead", "plan"], scout: ["scout"] }
+export const ROLE_PAUSE: Record<string, Kind> = { builder: "builders", reviewer: "reviews", lead: "planning", "product-manager": "planning", "area-pm": "planning", "program-manager": "planning", coach: "coach" }
+/** The role files that are one of Usage's role rows (src/spend.ts roleOf): their share is that row. The rest are in "Other roles". */
+const USAGE_ROLE: Record<string, string> = { builder: "Builder", reviewer: "Reviewer", checker: "Tester" }
 
 const rules = (body: string) => {
   const items = body.split("\n").map((l) => l.match(/^\s*(?:\d+[.)]|[-*])\s+(.*\S)/)?.[1]).filter((x): x is string => !!x)
@@ -37,19 +37,20 @@ function summaryOf(name: string, doc: ReturnType<typeof parseDoc>, dir: string) 
 }
 
 export type TeamView = ReturnType<typeof teamView>
-export function teamView(db: DB, o: { projects: () => Record<string, { repo: string; base: string; paused: boolean }>; rolesDir?: string; overrideDir?: string; now?: number }) {
-  const now = o.now ?? Date.now(), since = new Date(now - 7 * DAY).toISOString()
+export function teamView(db: DB, o: { projects: () => Record<string, { repo: string; base: string; paused: boolean }>; rolesDir?: string; overrideDir?: string; now?: number; limits?: Limits; billing?: Billing }) {
+  const now = o.now ?? Date.now()
   const q = <T>(sql: string, ...a: unknown[]) => { try { return db.prepare(sql).all(...a) as T[] } catch { return [] as T[] } }
-  const runs = q<{ project: string; kind: string; cost_usd: number }>("SELECT project, kind, cost_usd FROM runs WHERE at>=? AND cost_usd>0", since)
-  const share = (pick: (r: (typeof runs)[number]) => boolean) => { const usd = runs.filter(pick).reduce((n, r) => n + r.cost_usd, 0); return { usd: Math.round(usd * 100) / 100, pct: Math.round(weekPoints(usd) * 10) / 10 } }
+  // Usage's own rows (planning split, roleOf, one largest-remainder split), so a project's or a role's share reads the same on both screens
+  const u = spendPage(db, now, o.limits, o.billing), known = u.mode === "apiKey" || u.resetsAt != null
+  const row = (rows: { name: string; usd: number; pct: number }[], name: string | undefined) => { const r = rows.find((x) => x.name === name); return r ? { usd: r.usd, pct: r.pct } : null }
   const need = new Map<string, number>()
   for (const g of needsMe(db, now)) for (const i of g.items) if (i.app) need.set(i.app, (need.get(i.app) ?? 0) + 1)
   const paused = pauseList(db, now)
   const projects = Object.entries(o.projects()).map(([name, p]) => ({
     name, path: p.repo.replace(homedir(), "~"), branch: p.base, paused: p.paused || paused.some((x) => x.scope === `project ${name}`),
     open: q<{ n: number }>("SELECT COUNT(*) n FROM tickets WHERE project=? AND status NOT IN ('shipped','declined') AND dup_of IS NULL", name)[0]?.n ?? 0,
-    needsYou: need.get(name) ?? 0, share: share((r) => r.project === name),
-    lastMerge: q<{ u: string }>("SELECT MAX(updated_at) u FROM tickets WHERE project=? AND status='shipped'", name)[0]?.u ?? null,
+    needsYou: need.get(name) ?? 0, share: row(u.projects, name) ?? { usd: 0, pct: 0 },
+    lastMerge: q<{ u: string }>(`SELECT MAX(updated_at) u FROM tickets WHERE project=? AND ${MERGED}`, name)[0]?.u ?? null, // a fix pushed onto an open PR is not a merge
   }))
   const dir = o.rolesDir ?? ROLES_DIR, over = o.overrideDir ?? overrideDir()
   const roles = (existsSync(dir) ? readdirSync(dir) : []).filter((f) => NAME.test(f.slice(0, -3)) && f.endsWith(".md")).sort().map((f) => {
@@ -58,10 +59,10 @@ export function teamView(db: DB, o: { projects: () => Record<string, { repo: str
       name, edited: !!edited, title: doc.meta.title || name.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase()), file: `roles/${f}`,
       does: summaryOf(name, doc, dir), model: doc.meta.model || null, effort: doc.meta.effort || null,
       rules: rs.slice(0, 12), ruleCount: rs.length, pauseKind: kind, paused: !!kind && paused.some((x) => x.scope === kind || x.scope === "everything"),
-      share: KINDS_OF[name] ? share((r) => KINDS_OF[name].includes(r.kind)) : null,
+      share: USAGE_ROLE[name] ? row(u.roles, USAGE_ROLE[name]) ?? { usd: 0, pct: 0 } : null,
     }
   })
-  return { at: now, billing: config().billing?.mode === "apiKey" ? "apiKey" as const : "plan" as const, projects, roles }
+  return { at: now, billing: config().billing?.mode === "apiKey" ? "apiKey" as const : "plan" as const, known, projects, roles } // known: a plan week is reported, so percentages mean something
 }
 
 /** The role file for `name` inside `dir`: a real file there (not a link out), or an error. The name is checked, then the resolved path. */

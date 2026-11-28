@@ -6,8 +6,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from "node:os"
 import { basename, dirname, resolve, sep } from "node:path"
 import { basics, type Check } from "./checks.ts"
-import { config, configDir, isProjectDraft, localZone, privatePath, projectsDir, zoneLabel } from "./config.ts"
+import { config, configDir, defaultSizes, startingSizes, STARTING_WEEK_CAP, isProjectDraft, localZone, privatePath, projectsDir, zoneLabel } from "./config.ts"
 import { detectRepo, draftFor, type Detected } from "./detect.ts"
+import { areaLines, detectWorkspaces, relatedRepos } from "./workspaces.ts"
 import { readSecrets } from "./notify.ts"
 import { detect, enabled, INFO, installPlan, TOOLS, type Tool } from "./tools.ts"
 import type { DB } from "./db.ts"
@@ -158,13 +159,15 @@ export function skippedRows(skipped: Scan["skipped"]): { text: string; fix: stri
 export const skippedLines = (skipped: Scan["skipped"]): string[] => skippedRows(skipped).map((r) => (r.fix ? `${r.text} Rename it with: ${r.fix}` : r.text))
 
 /** Draft projects/<name>.md for each repo that passed, unless the repo or the drafts folder already has one. */
-export function saveRepos(ready: Detected[], root: string, testsOff: (d: Detected) => boolean = () => false, again: (d: Detected) => boolean = () => false): void {
+export function saveRepos(ready: Detected[], root: string, testsOff: (d: Detected) => boolean = () => false, again: (d: Detected) => boolean = () => false, more: (d: Detected) => { extra?: Record<string, string>; goals?: string } = () => ({}), wrote: string[] = []): Record<string, string[]> {
   const drafts = projectsDir() || `${root}projects`
   mkdirSync(drafts, { recursive: true })
+  const related = relatedRepos(ready.map((d) => ({ name: repoName(d), dir: d.dir, remote: d.remote })))
   for (const d of ready) {
     const f = `${drafts}/${repoName(d)}.md`
-    if ((again(d) || !existsSync(f)) && !existsSync(`${d.dir}/dobby.md`) && !existsSync(`${d.dir}/foreman.md`)) writeFileSync(f, draftFor(repoName(d), testsOff(d) ? { ...d, test: null } : d, tidy(d.dir), { testsOff: testsOff(d) }))
+    if ((again(d) || !existsSync(f)) && !existsSync(`${d.dir}/dobby.md`) && !existsSync(`${d.dir}/foreman.md`)) { writeFileSync(f, draftFor(repoName(d), testsOff(d) ? { ...d, test: null } : d, tidy(d.dir), { testsOff: testsOff(d), areas: areaLines(detectWorkspaces(d.dir, d.pm)), related: related[repoName(d)], ...more(d) })); wrote.push(repoName(d)) }
   }
+  return related // every repo is drafted with the same priority, so repos that work together share the plan evenly; priority: in a project file changes it
 }
 
 /** Step 4: is the Discord bot token set (never the token itself). */
@@ -195,12 +198,19 @@ export const AUTOS = ["off", "drafts", "on"] as const
 export const DEPLOYS = ["ask", "auto"] as const
 export type Settings = { preset: (typeof PRESETS)[number]; auto: (typeof AUTOS)[number]; deploy: (typeof DEPLOYS)[number]; weekCap?: number }
 
+export { STARTING_WEEK_CAP }
+/** Setup's weekly-cap question. */
+export const WEEK_CAP_QUESTION = "How much of your weekly Claude use can Dobby have? The rest stays yours."
+/** What setup says about the weekly cap: a cap already set is kept; --yes names the starting value and how to change it; asked = nothing more. */
+export const weekCapLine = (kept: number | undefined, yes?: boolean) =>
+  kept !== undefined ? `Kept your weekly cap: ${kept}%` : yes ? `Dobby can use up to ${STARTING_WEEK_CAP}% of your weekly Claude use. Change it: dobby config set pacing.weekCap <percent>` : ""
+
 /** Step 5: write the settings (existing values kept) to the private config, mode 0600. `login` and `remotes` come from the checks and the repos that passed. */
 export function saveSettings(s: Settings, who: { login: string; remotes: string[]; projects?: string[]; mergeMethod?: string; have?: Record<string, unknown> }, file = privatePath()): { have: Record<string, unknown>; kept: boolean } {
   const tz = localZone()
   const owners = [...new Set([who.login, ...who.remotes.map((r) => r.split("/")[0])].filter(Boolean))]
   const have = who.have ?? (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {})
-  const next = fillConfig(have, { timezone: tz, timezoneLabel: zoneLabel(tz), github: { owner: who.login, accounts: owners, ...(who.mergeMethod ? { mergeMethod: who.mergeMethod } : {}) }, safety: { preset: s.preset, deploy: s.deploy }, review: { auto: s.auto }, pacing: { weekCap: s.weekCap ?? 95 } })
+  const next = fillConfig(have, { timezone: tz, timezoneLabel: zoneLabel(tz), github: { owner: who.login, accounts: owners, ...(who.mergeMethod ? { mergeMethod: who.mergeMethod } : {}) }, safety: { preset: s.preset, deploy: s.deploy }, review: { auto: s.auto }, pacing: { weekCap: s.weekCap ?? STARTING_WEEK_CAP }, sizes: startingSizes() }) // sizes: the shipped starting list (sizes.defaults.json) with the starting ticket budgets becomes the user's own, kept if they already have one
   // explicit folders are the owner's choice: the first replaces paths.projects, the rest are kept in paths.projectRoots so a later run finds them
   if (who.projects?.length) next.paths = { ...(next.paths as object), projects: who.projects[0], ...(who.projects.length > 1 ? { projectRoots: who.projects.slice(1) } : {}) }
   mkdirSync(file.replace(/\/[^/]*$/, "") || ".", { recursive: true })
@@ -218,10 +228,57 @@ export function firstTicketCandidates(repos: Detected[], issues: GhIssues = real
     try { return rankIssues(JSON.parse(issues(d.upstream ?? d.remote!))).slice(0, 3).map((i) => ({ project: repoName(d), remote: d.upstream ?? d.remote!, number: i.number, title: i.title, body: i.body })) } catch { return [] }
   })
 }
+/** Adds the candidate as a ticket (ready unless `status` says otherwise) and returns its id. */
+export async function addCandidate(db: DB, c: Candidate, status?: string): Promise<number> {
+  const { addTicket } = await import("./lib.ts")
+  return addTicket(db, { project: c.project, title: `${c.title} (#${c.number})`.slice(0, 200), done_when: c.body.slice(0, 2000), size: smallest(), status }).id
+}
 /** Adds the candidate as a ticket and queues it. Returns the queue message. */
 export async function queueCandidate(db: DB, c: Candidate): Promise<string> {
-  const { addTicket, queueTicket } = await import("./lib.ts")
-  const { id } = addTicket(db, { project: c.project, title: `${c.title} (#${c.number})`.slice(0, 200), done_when: c.body.slice(0, 2000), size: smallest() })
-  return queueTicket(db, id)
+  const { queueTicket } = await import("./lib.ts")
+  return queueTicket(db, await addCandidate(db, c))
 }
+
+/** No small issue fits: one new test file is the safest first ticket (it adds a file, changes nothing else, and the project's own tests must pass). */
+export function testTicket(d: Detected): { project: string; title: string; done_when: string } {
+  return { project: repoName(d), title: "Add one test for a function that has none", done_when: "Exactly one new test file is added, next to the project's existing tests and in the same style, testing one existing function that has no test. No other file changes. The project's test command passes." }
+}
+/** The watched first run ends with this line, whatever the PR link is. `paused` = merges are paused (setup pauses them on a fresh install). */
+export const firstRunEnd = (status: string, pr: string | null, paused: boolean) =>
+  `${status === "shipped" || pr ? `Draft PR: ${pr ?? "(no link found: run gh pr list)"}` : `The run ended with the ticket ${status}: see dobby show`}\n${paused ? "not merged, merges stay paused until you run dobby resume merges" : "Not merged by this run: the merge follows your safety setting (dobby config get safety.preset)."}`
 export { configDir }
+
+/** The body of a project file from the onboarder's rules block (Goal to Specialists). `prose` is a verify description that moved out of the verify line. */
+export const rulesText = (r: Record<string, string>, prose = "") =>
+  `## Goal (from the docs, you confirm)\n${r.goal}\nDeadline: ${r.deadline}\n\n## Scope now\n${r.scope}${prose ? `\nVerify note from onboarding: ${prose}` : ""}\n\n## Agents may do on their own\n${r.may_do}\n\n## Always ask me\n${r.always_ask}\n\n## Specialists\n${r.specialists}\n`
+
+/**
+ * After setup's draft is saved: put the onboarder's goal and rules into it (null = onboarding failed, the draft keeps its placeholder).
+ * Unless `yes`, or always when there are no rules, `confirmed: false` is added so no ticket is built until the owner runs `dobby confirm`. Returns whether the file changed.
+ */
+export function applyRules(file: string, rules: Record<string, string> | null, yes = false): boolean {
+  const src = readFileSync(file, "utf8"), m = /^---\n([\s\S]*?)\n---\n/.exec(src)
+  if (!m || !src.includes("(set by onboarding)")) return false // not a draft setup wrote, or already filled in: left alone
+  const hold = !yes || !rules, tests = /\n(Tests are off:[^\n]*)\n/.exec(src)?.[1]
+  const body = rules ? rulesText(rules) : `## Goal\n(set by onboarding)\n`
+  writeFileSync(file, `---\n${m[1]}${hold && !/^confirmed:/m.test(m[1]) ? "\nconfirmed: false" : ""}\n---\n${body}${tests ? `\n${tests}\n` : ""}`)
+  return true
+}
+
+/** `dobby setup --agent`: the one short block addressed to the onboarding agent. At most 7 lines under 80 columns, no colour, no paths or tokens. */
+export function agentBlock(rows: Check[], repos: number): string {
+  const row = (n: string) => rows.find((r) => r.name === n)
+  const login = loginOf(rows), key = row("API key"), claudeOk = key ? key.ok : !!row("Claude sign-in")?.ok
+  const ok = [login ? `GitHub ${login}` : "", claudeOk ? (key ? "Anthropic API key" : "Claude plan") : ""].filter(Boolean)
+  const fix = blockingChecks(rows).map((r) => r.name).join(", ")
+  return [
+    "Dobby setup: checks done.",
+    ...(ok.length ? [`Signed in: ${ok.join(" · ")}`] : []),
+    ...(login ? [] : ["GitHub: not signed in"]),
+    ...(claudeOk ? [] : ["Claude: not signed in"]),
+    repos ? `Repos found: ${repos}` : "Repos found: 0. Ask the user where their code lives.",
+    ...(fix ? [`Fix first: ${fix}`.slice(0, 79)] : []),
+    "You are onboarding a new Dobby user. Read the guide before asking them",
+    "anything: dobby docs agent-setup",
+  ].join("\n")
+}

@@ -31,7 +31,7 @@ function nextAt(hour: number, minute: number, now: number, tz?: string): number 
 }
 
 export type ScheduleRow = { name: string; what: string; when: string; next: number | null }
-export function schedulesView(cfg: Pick<Config, "timezone" | "timezoneLabel" | "eveningPostHour" | "scout">, now = Date.now()): ScheduleRow[] {
+export function schedulesView(cfg: Pick<Config, "timezone" | "timezoneLabel" | "eveningPostHour" | "coach">, now = Date.now()): ScheduleRow[] {
   const z = cfg.timezoneLabel || zoneLabel(cfg.timezone), hh = (h: number, m = 0) => `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`
   const rows: ScheduleRow[] = JOBS.map((j) => ({
     name: j.name, what: j.what.replace(/^[^:]+: /, ""),
@@ -39,9 +39,16 @@ export function schedulesView(cfg: Pick<Config, "timezone" | "timezoneLabel" | "
     next: j.at ? nextAt(j.at[0], j.at[1], now) : null,
   }))
   rows.push({ name: "evening post", what: "the day's usage in #system-status", when: `daily ${hh(cfg.eveningPostHour)} ${z}`, next: nextAt(cfg.eveningPostHour, 0, now, cfg.timezone) })
-  if (cfg.scout?.enabled !== false) {
-    const h = cfg.scout?.hour ?? 23
-    rows.push({ name: "scout", what: "the Talent Scout's window opens", when: `daily ${hh(h)} ${z}`, next: nextAt(h, 0, now, cfg.timezone) })
+  if (cfg.coach?.enabled !== false) {
+    const h = cfg.coach?.hour ?? 23
+    rows.push({ name: "coach", what: "Coach's window opens", when: `daily ${hh(h)} ${z}`, next: nextAt(h, 0, now, cfg.timezone) })
+  }
+  if (cfg.coach?.skills === true) { // the weekly skill search: a row only while it is on
+    const day = cfg.coach.skillsDay ?? 0, h = cfg.coach.skillsHour ?? 3
+    const t = nextAt(h, 0, now, cfg.timezone), off = tzOffset(now, cfg.timezone)
+    let next = t
+    for (let i = 0; i < 7 && new Date(next + off).getUTCDay() !== day; i++) next += DAY // at most a week ahead
+    rows.push({ name: "coach skills", what: "Coach looks for new skills", when: `weekly ${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][day]} ${hh(h)} ${z}`, next })
   }
   return rows
 }

@@ -207,10 +207,11 @@ export function codexAdapter(e: RosterEntry, bin = "codex", keys = keysFor("code
       const cwd = o.cwd ?? process.cwd()
       const dir = mkdtempSync(join(tmpdir(), "dobby-codex-"))
       const t0 = Date.now()
-      const r = await runAsync(bin, codexArgs(cwd, join(dir, "last.txt"), e.model, o.effort), { cwd, env: harnessEnv(process.env, cwd, keep), timeoutMs: harnessTimeout(o), input: o.prompt, keep: 256 * 1024, all: true })
-      let text = ""
-      try { text = readFileSync(join(dir, "last.txt"), "utf8").trim() } catch {}
-      rmSync(dir, { recursive: true, force: true })
+      let r: Awaited<ReturnType<typeof runAsync>>, text = ""
+      try {
+        r = await runAsync(bin, codexArgs(cwd, join(dir, "last.txt"), e.model, o.effort), { cwd, env: harnessEnv(process.env, cwd, keep), timeoutMs: harnessTimeout(o), input: o.prompt, keep: 256 * 1024, all: true })
+        try { text = readFileSync(join(dir, "last.txt"), "utf8").trim() } catch {}
+      } finally { rmSync(dir, { recursive: true, force: true }) }
       const ok = r.ok && !!text
       // Fixed reason codes only: codex's own output may echo the prompt, paths or PR text (and must never read as Claude signed out).
       const reason = ok ? undefined : r.timedOut && o.stallMs ? "stalled" : r.timedOut ? "codex: timed out" : !r.ok ? (/not logged in|login required|unauthori[sz]ed|401/i.test(r.out) ? "codex: not signed in" : "codex: exited with an error") : "codex: no answer"
@@ -395,10 +396,12 @@ export function acpAdapter(e: RosterEntry, bin: string, argv: string[], keep = k
       const bash = acpBash(o.args ?? []) // from --tools itself, never --allowedTools alone
       const g = gitCtx(cwd)
       const dir = mkdtempSync(join(tmpdir(), "dobby-acp-"))
-      const h = acpHarden(e, dir, bash.length > 0)
-      // Sessions (resume) and effort are claude-only and dropped here: ACP has no effort setting; each run is a fresh session.
-      const r = await acpRun(bin, [...argv, ...h.args], { cwd, env: { ...harnessEnv(process.env, cwd, keep), ...h.env }, prompt: o.prompt, timeoutMs: harnessTimeout(o), permit: (tc) => permit(tc, { cwd, bash, ...g }) })
-        .finally(() => rmSync(dir, { recursive: true, force: true }))
+      let r: Awaited<ReturnType<typeof acpRun>>
+      try {
+        const h = acpHarden(e, dir, bash.length > 0)
+        // Sessions (resume) and effort are claude-only and dropped here: ACP has no effort setting; each run is a fresh session.
+        r = await acpRun(bin, [...argv, ...h.args], { cwd, env: { ...harnessEnv(process.env, cwd, keep), ...h.env }, prompt: o.prompt, timeoutMs: harnessTimeout(o), permit: (tc) => permit(tc, { cwd, bash, ...g }) })
+      } finally { rmSync(dir, { recursive: true, force: true }) }
       const reason = r.timedOut && o.stallMs ? "stalled" : r.reason
       logRun(db, { project: o.project, kind: o.kind, ticket: o.ticket, model: `acp:${e.name}`, ok: r.ok, reason, duration_ms: Date.now() - t0, ...r.usage,
         ...(r.usage?.cost_usd === undefined && r.usage?.input_tokens !== undefined ? { cost_usd: ((r.usage.input_tokens ?? 0) * e.costPerMtok.input + (r.usage.output_tokens ?? 0) * e.costPerMtok.output) / 1e6 } : {}) })

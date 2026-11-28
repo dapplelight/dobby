@@ -9,6 +9,7 @@ const dir = mkdtempSync(`${tmpdir()}/foreman-stuck-`)
 process.env.DOBBY_DIR = dir
 process.env.DOBBY_SECRETS = `${dir}/s.txt`
 process.env.DOBBY_PROJECTS = `${dir}/projects`
+process.env.DOBBY_BUILDER_SANDBOX = "off" // verify after rebase must not start a nested sandbox
 process.env.JEV_API_KEY = ""
 mkdirSync(`${dir}/projects/tally`, { recursive: true })
 const { open } = await import("../src/db.ts")
@@ -179,6 +180,16 @@ test("ship after a pre-PR rebase: the rewritten branch pushes with a lease on or
   assert.equal(seen, wt)
 })
 
+test("rebase worktree that cannot be created: the note names why (and the other worktree's path), no rebase is attempted", async () => {
+  const cmds: string[] = []
+  const sh = (cmd: string) => { cmds.push(cmd); return { ok: false, out: "fatal: 'foreman/9' is already used by worktree at '/elsewhere/wt'" } }
+  const o = { repo: "/r", wt: "/r/wt", branch: "foreman/9", base: "main", verify: async () => ({ ok: true, out: "" }), resume: async () => {} }
+  const note = await freshenBranch({ ...o, sh })
+  assert.match(note, /^could not check out foreman\/9 to rebase onto main: foreman\/9 is already checked out in another worktree at \/elsewhere\/wt/)
+  assert.equal(cmds.length, 1)
+  assert.match(await freshenBranch({ ...o, sh: () => ({ ok: false, out: "fatal: invalid reference: foreman/9" }) }), /invalid reference: foreman\/9/)
+})
+
 test("rebase failures: a transient one is not a started round and is retried (3 tries per head); a definitive one is marked", async () => {
   const db = open(":memory:")
   const project = { name: "tally", repo: `${dir}/projects/tally`, base: "main", install: "true", verify: "true", priority: 5, jev: false, paused: false, rules: "" }
@@ -218,4 +229,68 @@ test("rebase sweep: a head that used its 3 transient tries is skipped and the ne
   const out = await rv.sweepRebase(db, { run, claude: null as any, notify: null as any }, { tally: project })
   assert.equal(out.length, 1)
   assert.match(out[0], /#2 rebase/)
+})
+
+// Conflict-fix ticket shipped: PR #N is looked at again (src/graphs/review.ts afterConflictFix). Real local git, gh stubbed.
+function conflictRepo() {
+  const root = mkdtempSync(`${dir}/cf-`)
+  g(root, "init", "-q", "--bare", "-b", "main", "origin.git")
+  mkdirSync(`${root}/projects`)
+  g(root, "clone", "-q", `${root}/origin.git`, "projects/tally")
+  process.env.DOBBY_PROJECTS = `${root}/projects` // projectFor finds the clone by its remote (stubbed to acmeorg/tally)
+  const repo = `${root}/projects/tally`
+  const commit = (f: string, t: string) => { writeFileSync(`${repo}/${f}`, t); g(repo, "add", "."); g(repo, "commit", "-qm", t) }
+  commit("a.txt", "base\n"); g(repo, "push", "-q", "origin", "HEAD:main")
+  g(repo, "checkout", "-qb", "foreman/2", "main"); commit("a.txt", "mine\n"); g(repo, "push", "-qu", "origin", "foreman/2"); g(repo, "checkout", "-q", "main")
+  const oid = () => g(repo, "rev-parse", "refs/remotes/origin/foreman/2").stdout.trim()
+  /** a fix push on the branch: a new head that still conflicts with main */
+  const push = (n: number) => { g(repo, "checkout", "-q", "foreman/2"); commit(`c${n}.txt`, "x\n"); g(repo, "push", "-q", "origin", "foreman/2"); g(repo, "checkout", "-q", "main"); g(repo, "fetch", "-q") }
+  /** main moves (a new base) and the branch gets a new head: what a conflict-fix push that main overtook looks like */
+  const move = (n: number) => { commit("a.txt", `main ${n}\n`); g(repo, "push", "-q", "origin", "main"); push(n) }
+  const notes: string[] = []
+  const run = (cmd: string, args: string[], cwd?: string) => {
+    if (cmd === "git" && args[0] === "remote") return { ok: true, out: "https://github.com/acmeorg/tally.git\n" }
+    if (cmd === "gh") return { ok: true, out: JSON.stringify({ number: 2, state: "OPEN", mergeable: "CONFLICTING", headRefName: "foreman/2", headRefOid: oid(), baseRefName: "main" }) }
+    const r = g(cwd ?? repo, ...args)
+    return { ok: r.status === 0, out: (r.stdout ?? "") + (r.stderr ?? "") }
+  }
+  const project = { name: "tally", repo, base: "main", install: "true", verify: "true", priority: 5, jev: false, paused: false, rules: "" }
+  const db = open(":memory:")
+  const d = { run, claude: null as any, notify: (async (t: string) => (notes.push(t), true)) as any, projects: { tally: project }, sleep: async () => {} }
+  const title = "Resolve merge conflicts on acmeorg/tally#2"
+  const tickets = () => db.prepare("SELECT id, status FROM tickets WHERE title=?").all(title) as { id: number; status: string }[]
+  /** the fix ticket ships (rework onto the PR), then the PR is looked at again */
+  const shipFix = async () => { for (const t of tickets()) setTicket(db, t.id, { status: "shipped" }); return rv.afterConflictFix(db, d, title) }
+  return { db, d, title, move, push, notes, tickets, shipFix }
+}
+
+test("conflict fix: still conflicting after main moved queues a fresh fix per new base, at most merge.conflictRounds, then the owner once", async () => {
+  const c = conflictRepo()
+  c.move(1)
+  assert.match(await c.shipFix(), /not mechanical, ticket #\d+/)
+  for (const n of [2, 3]) { c.move(n); assert.match(await c.shipFix(), /not mechanical, ticket #\d+/) }
+  assert.equal(c.tickets().length, 3, "default 3 rounds, one ticket each")
+  c.move(4)
+  assert.match(await c.shipFix(), /conflict fixes used up \(3\/3\), owner asked/)
+  assert.equal(c.tickets().length, 3)
+  assert.equal(c.notes.length, 1)
+  assert.match(c.notes[0], /3 conflict fixes did not land it/)
+  c.move(5); await c.shipFix()
+  assert.equal(c.notes.length, 1, "the owner is asked once")
+})
+
+test("conflict fix: the same base never gets a second fix; the owner is asked", async () => {
+  const c = conflictRepo()
+  c.move(1)
+  await c.shipFix()
+  assert.equal(c.tickets().length, 1)
+  c.push(9) // the fix landed but main did not move: same base, still conflicting
+  assert.match(await c.shipFix(), /used up \(1\/3\), owner asked/)
+  assert.equal(c.tickets().length, 1)
+  assert.match(c.notes[0], /did not clear it/)
+})
+
+test("conflict fix: a title that is not a conflict fix is left alone", async () => {
+  const c = conflictRepo()
+  assert.equal(await rv.afterConflictFix(c.db, c.d, "Add the thing"), "")
 })

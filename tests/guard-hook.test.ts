@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { decide, expand, parse, patterns } from "../bin/guard-hook.mjs"
 import { BUILDER_TOOLS, builderTools, isConflictFix } from "../src/graphs/ticket.ts"
@@ -26,7 +26,7 @@ test("guard: the parser splits on operators outside quotes and pulls out substit
   assert.throws(() => parse("echo 'open"))
   assert.deepEqual((expand({ words: ["FOO=1", "rtk", "proxy", "timeout", "5", "git", "status"], redirs: [] }) as { words: string[] }[])[0].words, ["git", "status"])
   assert.deepEqual(patterns('["git status:*"]'), ["git status:*"])
-  assert.deepEqual(patterns(undefined), [])
+  assert.deepEqual(patterns("not json"), []) // (undefined would read this process's own DOBBY_BASH_ALLOW, set when a builder runs the tests)
 })
 
 test("guard: only the role's commands run, every part of the line counts", () => {
@@ -86,7 +86,7 @@ test("guard: program-running flags of rg and git grep; secret globs, REV:.env, .
     "grep -rn deploy src", "tail -n 20 src/a.log", `cat ${HOME}/.local/share/dobby/wt/tally-12/README.md`, "ls ~/.config"]) assert.ok(allowed(c, all), c)
 })
 
-test("guard: the script denies outside the role list, rewrites through rtk when allowed; it is the only Bash hook", () => {
+test("guard: the script denies outside the role list, rewrites through rtk when allowed; it is the only Bash hook", async () => {
   const dir = mkdtempSync(`${tmpdir()}/guard-`)
   spawnSync("git", ["init", "-q", dir])
   const run = (command: string, allow: string[]) => spawnSync("node", [`${ROOT}bin/guard-hook.mjs`], {
@@ -98,8 +98,14 @@ test("guard: the script denies outside the role list, rewrites through rtk when 
   assert.equal(out(run("cat x", ["git log:*"])).permissionDecision, "deny")
   const ok = out(run("git status", ["git status:*"]))
   assert.equal(ok.permissionDecision, "allow")
-  if (spawnSync("rtk", ["--version"]).status === 0) assert.deepEqual(ok.updatedInput, { command: "rtk git status", description: "d" })
-  else assert.equal(ok.updatedInput, undefined) // no rtk: the original command, allowed
+  if (spawnSync("rtk", ["--version"]).status === 0) {
+    assert.deepEqual(ok.updatedInput, { command: "rtk git status", description: "d" })
+    assert.equal(out(run("git diff origin/main...HEAD", ["git diff:*"])).updatedInput.command, "rtk git diff --no-compact origin/main...HEAD") // never the truncated diff
+    const { bunDir } = await import("../bin/guard-hook.mjs")
+    const bun = out(run("bun run test", ["bun run:*"])).updatedInput?.command
+    if (bunDir()) assert.equal(bun, `rtk ${bunDir()}/bun run test`) // full path: rtk applies the owner's TOML filters
+    assert.equal(bunDir("/nonexistent:/also/not"), undefined)
+  } else assert.equal(ok.updatedInput, undefined) // no rtk: the original command, allowed
   assert.equal(out(spawnSync("node", [`${ROOT}bin/guard-hook.mjs`], { input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" }, cwd: dir }), encoding: "utf8", env: { ...process.env, DOBBY_BASH_ALLOW: "" } })).permissionDecision, "deny") // no list = no shell
   const hooks = JSON.parse(readFileSync(`${ROOT}agent-settings.json`, "utf8")).hooks.PreToolUse.flatMap((h: { hooks: { command: string }[] }) => h.hooks.map((x) => x.command))
   assert.equal(hooks.length, 1)
@@ -176,6 +182,83 @@ test("seedGraph: a worktree gets a copy of the main graph, kept out of commits; 
   seedGraph(`${root}/nograph`, `${root}/elsewhere`); assert.equal(existsSync(`${root}/elsewhere`), false)
 })
 
+test("seedDeps: a worktree with the same lockfile gets the main checkout's node_modules cloned (monorepo folders too); a changed lockfile or existing folder is left alone", async () => {
+  const { seedDeps } = await import("../src/lib.ts")
+  const { mkdirSync, writeFileSync, existsSync } = await import("node:fs")
+  const root = mkdtempSync(`${tmpdir()}/dobby-deps-`), repo = `${root}/repo`, wt = `${root}/wt`, wt2 = `${root}/wt2`
+  const git = (...a: string[]) => spawnSync("git", a, { cwd: repo, encoding: "utf8" })
+  mkdirSync(`${repo}/apps/m`, { recursive: true }); writeFileSync(`${repo}/package-lock.json`, "{}"); writeFileSync(`${repo}/apps/m/package.json`, "{}"); writeFileSync(`${repo}/.gitignore`, "node_modules\n")
+  git("init", "-q"); git("add", "."); git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "a"); git("worktree", "add", "-q", wt); git("worktree", "add", "-q", "-b", "two", wt2)
+  mkdirSync(`${repo}/node_modules/x`, { recursive: true }); writeFileSync(`${repo}/node_modules/x/index.js`, "1")
+  mkdirSync(`${repo}/apps/m/node_modules/y`, { recursive: true }); writeFileSync(`${repo}/apps/m/node_modules/y/index.js`, "2")
+  assert.deepEqual((await seedDeps(repo, wt, "rm -rf node_modules && npm i")).seeded, [], "an install that wipes node_modules first: no point seeding")
+  const seeded = (await seedDeps(repo, wt, "npm ci")).seeded
+  if (!seeded.length && process.platform !== "darwin") return // this Linux filesystem cannot reflink: nothing copied, which is the promise
+  assert.deepEqual(seeded.sort(), ["apps/m/node_modules", "node_modules"])
+  assert.equal(readFileSync(`${wt}/node_modules/x/index.js`, "utf8"), "1")
+  assert.equal(readFileSync(`${wt}/apps/m/node_modules/y/index.js`, "utf8"), "2")
+  assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: wt, encoding: "utf8" }).stdout.trim(), "", "clones stay out of commits")
+  assert.deepEqual((await seedDeps(repo, wt)).seeded, [], "an existing node_modules is never overwritten")
+  writeFileSync(`${wt2}/package-lock.json`, '{"changed":1}')
+  const diff = await seedDeps(repo, wt2)
+  assert.deepEqual(diff.seeded, [], "a different lockfile gets a real install, not stale packages")
+  assert.equal(diff.why, "lockfile differs from main checkout")
+  assert.equal(existsSync(`${wt2}/node_modules`), false)
+})
+
+test("reuseDeps: npm ci is skipped only when node_modules was cloned from an install newer than the lockfile; tick.log says what happened; off = untouched", async () => {
+  const { reuseDeps } = await import("../src/lib.ts")
+  const { mkdirSync, writeFileSync, existsSync, utimesSync } = await import("node:fs")
+  const root = mkdtempSync(`${tmpdir()}/dobby-reuse-`), repo = `${root}/repo`, wt = `${root}/wt`, wt2 = `${root}/wt2`, wt3 = `${root}/wt3`
+  mkdirSync(repo, { recursive: true }); writeFileSync(`${repo}/package-lock.json`, "{}")
+  const git = (...a: string[]) => spawnSync("git", a, { cwd: repo, encoding: "utf8" })
+  git("init", "-q"); git("add", "."); git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "a")
+  for (const w of [wt, wt2, wt3]) git("worktree", "add", "-q", "-b", w.split("/").pop()!, w)
+  const lines: string[] = [], log = console.log
+  console.log = (...a: unknown[]) => void lines.push(a.join(" "))
+  try {
+    assert.equal(await reuseDeps(repo, wt, "npm ci", "clone", 7), false, "main checkout has no installed dependencies yet: full install")
+    assert.deepEqual(lines, ["#7 deps: full install, main checkout has no installed dependencies to reuse"])
+    mkdirSync(`${repo}/node_modules/x`, { recursive: true }); writeFileSync(`${repo}/node_modules/x/index.js`, "1"); writeFileSync(`${repo}/node_modules/.package-lock.json`, "{}")
+    lines.length = 0
+    const skipped = await reuseDeps(repo, wt, "npm ci", "clone", 7)
+    if (process.platform === "darwin") { assert.equal(skipped, true); assert.deepEqual(lines, ["#7 deps: reused node_modules from main checkout (lockfile matches)"]) }
+    // the install that made node_modules is older than the lockfile: its packages may be stale, so the install still runs
+    utimesSync(`${repo}/node_modules/.package-lock.json`, 1, 1)
+    assert.equal(await reuseDeps(repo, wt2, "npm ci", "clone", 8), false)
+    assert.equal(await reuseDeps(repo, wt3, "npm ci", "off", 9), false)
+    assert.equal(existsSync(`${wt3}/node_modules`), false, "off: nothing cloned")
+  } finally { console.log = log }
+})
+
+test("a second worktree with the same lockfile adds under half the package size on disk", async () => {
+  if (process.platform !== "darwin") return // APFS clones; a Linux test filesystem may not reflink
+  const { seedDeps } = await import("../src/lib.ts")
+  const { mkdirSync, writeFileSync } = await import("node:fs")
+  const root = mkdtempSync(`${tmpdir()}/dobby-size-`), repo = `${root}/repo`
+  const free = () => Number(spawnSync("df", ["-k", root], { encoding: "utf8" }).stdout.trim().split("\n")[1].split(/\s+/)[3]) / 1024 // MB free on that volume
+  try {
+    if (free() < 1024) return // a nearly full disk: the blob itself could fill it
+    mkdirSync(repo, { recursive: true }); writeFileSync(`${repo}/package-lock.json`, "{}")
+    const git = (...a: string[]) => spawnSync("git", a, { cwd: repo, encoding: "utf8" })
+    git("init", "-q"); git("add", "."); git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "a")
+    mkdirSync(`${repo}/node_modules/big`, { recursive: true })
+    writeFileSync(`${repo}/node_modules/big/blob.bin`, Buffer.alloc(64 * 1024 * 1024, 7)) // 64 MB package: a full copy would add all of it
+    // Free space is volume-wide, so other test files running at the same time add noise. Noise only inflates one reading: the smallest of three fresh clones is the clone's own cost.
+    const used: number[] = []
+    for (const n of [1, 2, 3]) {
+      const wt = `${root}/wt${n}`
+      git("worktree", "add", "-q", wt)
+      const before = free()
+      assert.deepEqual((await seedDeps(repo, wt, "npm ci")).seeded, ["node_modules"])
+      used.push(before - free())
+      if (used[used.length - 1] < 32) break
+    }
+    assert.ok(Math.min(...used) < 32, `the clone used ${Math.min(...used).toFixed(0)} MB`)
+  } finally { rmSync(root, { recursive: true, force: true }) } // every exit, the early return and a failed setup included
+  assert.equal(existsSync(root), false, "the size test leaves no dobby-size-* folder behind")
+})
+
 test("guard: brace lists and variable expansion are refused before the path and secret checks (audit 24 Oct M1, M2)", () => {
   const all = ["*"]
   for (const c of ["git diff --no-ind{ex,ex} {~/.ssh/id_x,/dev/null}", "cat {~/.aws/credentials,/dev/null}", "cat {1..3}", "git log -1 --format=$ANTHROPIC_API_KEY",
@@ -205,4 +288,96 @@ test("builder read habits end to end: allowed in the worktree, refused outside i
   assert.ok(denied("sed -n 1,5p /etc/hosts") && denied("sed -i s/a/b/ a.ts") && denied("git branch -D main"))
   assert.match(denied('grep -c x "$TMPDIR/a"') ?? "", /variable/)
   assert.ok(denied("sed -n 1,5p a.ts", ["Bash(graphify:*)"]))
+})
+
+// ---- ticket 1780: deny-list only inside the sandbox, a wider reviewer read set, $VAR assigned on the same line, refusal log ----
+const dctx = (allow: string[]) => ({ ...ctx(allow), mode: "denylist" as const })
+const dDenied = (c: string, allow = builder) => decide(c, dctx(allow)).deny
+const reviewer = async () => roleArgs((await import("../src/graphs/review.ts")).REVIEW_ARGS).bash
+
+test("guardMode denylist: commands off the role list pass, the deny rules still apply, a role with no shell stays shut", () => {
+  for (const c of ["sed -i s/a/b/ src/a.ts", "mkdir -p out/x", "mktemp out/XXXX", "cut -d: -f1 src/a.txt", "./node_modules/.bin/tsc --noEmit", "awk '{print > \"o.txt\"}' a.txt"]) {
+    assert.ok(denied(c), `allowlist refuses ${c}`)
+    assert.equal(dDenied(c), undefined, `denylist lets ${c} through`)
+  }
+  for (const c of ["git push origin x", "git -C ../other status", "npx wrangler deploy", "bun run deploy", "curl https://example.com", "wget x", "ssh host", "cat .env", "cat ~/.ssh/id_rsa", "cat /etc/passwd", "rm -rf src", "sudo ls", "sed -i s/a/b/ ../../x/.env", "awk -f ~/.ssh/id_rsa"])
+    assert.ok(dDenied(c), `denylist still refuses ${c}`)
+  assert.match(dDenied("mkdir x", []) ?? "", /no shell/)
+  assert.equal(decide("mkdir x", ctx([])).deny !== undefined, true)
+})
+
+test("the reviewer's read set: sed -n, cut, awk, tr, wc, git grep, git ls-files; nothing that writes or runs", async () => {
+  const rv = await reviewer()
+  for (const c of ["sed -n 240,320p src/a.ts", "git diff main...HEAD | cut -d' ' -f1", "awk '{print $1}' src/a.txt", "awk -F: '$1 > 5 {print $2}' a", "awk '/foo/' src/a.txt", "awk '$1' src/a.txt", "awk -F : -v n=1 '$2 == n' src/a.txt", "git ls-files src | tr a-z A-Z | wc -l", "git grep -n foo -- src", "git ls-files", "wc -l src/a.ts"])
+    assert.equal(allowed(c, rv), true, c)
+  for (const c of ["sed -i s/a/b/ f", "sed -n 'w out.txt' f", "sed -n 1p -i f", "awk 'BEGIN{system(\"id\")}'", "awk '{print > \"x\"}' f", "awk '{print | \"sh\"}' f", "awk 'BEGIN{print \";\" > \"/tmp/x\"}'", "awk '/\"/ {print > \"x\"} /\"/' f", "awk 'BEGIN{ # \"\nprint 1 > \"x\"}'", "awk 1 ~/.config/gh/hosts.yml", "awk -f prog.awk f", "awk 'BEGIN{print ENVIRON[\"HOME\"]}'", "git grep -O foo", "wc -l ../../x", "cut -d: -f1 /etc/passwd", "awk '/foo/' /etc/passwd", "awk '{print}' ../../x", "awk -F -v '{print}' /etc/passwd", "tee x", "mkdir x"])
+    assert.equal(allowed(c, rv), false, c)
+})
+
+test("$VAR assigned earlier on the same command line is read as its value; anything else still refuses", () => {
+  const all = ["*"]
+  for (const c of ["F=src/a.ts; cat $F", 'F=src/a.ts; cat "$F"', "N=5\nhead -n $N f", "A=src; B=$A/a.ts; cat $B", "D=out; mkdir -p ${D}/x", "F=a.ts; echo $(cat $F)"]) assert.equal(allowed(c, all), true, c)
+  for (const c of [
+    "cat $UNSET", "F=--no-index; git diff $F a b", "F=/etc/passwd; cat $F", "F=src/a.ts && cat $F", "F=src/a.ts | cat $F", "F=a; (F=b); cat $F x", "F=a; export F=b; cat $F",
+    "F=a; read F; cat $F", "F=a; F+=b; cat $F", "F=a F2=b; echo $F3", "T=$API_KEY; echo $T", "F=~/.ssh; cat $F/id", "F='a b'; cat $F", "F=src; sh -c 'cat $F'", "F=-C; git $F ../x status", "F=a; cat ${F:-x}",
+    "cut() { F=~/.ssh; }; F=src; cut; command cut -c1-9999 $F/id_rsa", "F=src; function cut { F=~/.ssh; }; cut; cat $F/x", "F=src; trap 'F=~/.ssh' EXIT; cat $F/x",
+    "IFS=,; F=--no-index,/home/u/.config/gh/hosts.yml,README.md; git diff $F", "F=a,b; export IFS=,; cat $F",
+    "declare -n R=F; F=src; R=/Users/u/Documents; cat $F/notes", "declare -n R=IFS; R=,; F=--no-index,/Users/u/x,README.md; git diff $F",
+    "F=a,b; : $((IFS=,)); cat $F", 'F=a,b; : "$((IFS=,))"; cat $F', "F=a,b; : $[IFS=,]; cat $F",
+    "typeset -n R=F; F=src; R=/x; cat $F/notes", "f() { local -n R=F; F=src; R=/x; cat $F/notes; }; f",
+  ]) assert.ok(denied(c, all), c)
+  assert.deepEqual(parse("F=--no-index; git diff $F a").map((s) => s.words), [["F=--no-index"], ["git", "diff", "--no-index", "a"]])
+})
+
+test("the hook script logs every Bash call (allowed or refused) for the refusal rate, and obeys DOBBY_GUARD_MODE", () => {
+  const dir = mkdtempSync(`${tmpdir()}/guard-`), log = `${dir}/g.jsonl`
+  spawnSync("git", ["init", "-q", dir])
+  const run = (command: string, mode?: string) => JSON.parse(spawnSync("node", [`${ROOT}bin/guard-hook.mjs`], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: dir }), encoding: "utf8",
+    env: { ...process.env, DOBBY_BASH_ALLOW: JSON.stringify(["git status:*"]), DOBBY_GUARD_LOG: log, DOBBY_GUARD_MODE: mode ?? "" }, // "" = not inherited from a builder run's own env
+  }).stdout).hookSpecificOutput.permissionDecision
+  assert.equal(run("git status"), "allow")
+  assert.equal(run("mkdir x"), "deny")
+  assert.equal(run("mkdir x", "denylist"), "allow")
+  assert.equal(run("git push", "denylist"), "deny")
+  const lines = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+  assert.deepEqual(lines.map((l) => !!l.reason), [false, true, false, true])
+})
+
+test("guard.readers worktree: cat, head, tail, wc and grep on worktree paths pass for a role without them; outside paths, xargs and runner pipes do not", () => {
+  const WT = `${HOME}/.local/share/dobby/wt/tally-12`
+  const role = ["git status:*"] // no cat or grep on its list
+  const on = (c: string) => decide(c, { ...ctx(role), readers: "worktree" })
+  for (const c of ["cat packages/core/a.ts", "head -n 20 a.ts", "tail -5 a.ts", "wc -l a.ts", "grep -n e2e package.json", 'grep -rn "two words" src', "grep x a.ts 2>/dev/null", `cat ${WT}/a.ts`, "cat src/*.ts", "git status | grep modified", "grep -c x a.ts | wc -l"]) assert.equal(on(c).allow, true, c)
+  for (const c of ["cat /etc/passwd", "grep -r x ~", "grep -r x /", "cat ../x", "cat src/../../x", "cat /etc/*", "cat $(git status)", "git status | xargs cat", "cat a.ts | sh", "cat a.ts | npm test", "cat a.ts | bash -c 'cat'", "cd / && grep -r x", "cat .env", "sed -n 1p a.ts", "ls", `grep -rh -- '-*' ${HOME}/.ssh`, "grep -- x a.ts", "cat .?/.?/.?/.?/.?/.ssh/id_rsa", "cat .*/x", "grep x src/a.ts > src/a.ts", "cat > a.ts <<'EOF'\nx\nEOF"]) assert.ok(on(c).deny, c)
+  assert.equal(on("grep '.*x' a.ts").allow, true) // a dot-glob grep pattern is no path
+  assert.ok(decide("cat a.ts", { ...ctx(role), readers: "off" }).deny) // off = only the role's own list
+  assert.ok(decide("cat a.ts", ctx(role)).deny) // unset = off (library callers)
+  assert.ok(decide("cat a.ts", { ...ctx([]), readers: "worktree" }).deny) // no shell stays no shell
+})
+
+test("guard refusals name the tool to use instead, in the same line", () => {
+  const msg = (c: string) => decide(c, ctx(["git status:*"])).deny ?? ""
+  assert.match(msg("cat src/a.ts"), /use the Read tool \(offset and limit\) instead/)
+  assert.match(msg("grep -rn x src"), /use the Grep tool instead/)
+  assert.match(msg("find . -name x"), /use the Glob tool instead/)
+  assert.match(decide("cat /etc/passwd", { ...ctx(["cat:*"]) }).deny ?? "", /only read inside your own worktree; use the Read tool/)
+  assert.match(msg("DOBBY_DIR=/elsewhere git status"), /only DOBBY_DIR=\$\(mktemp -d\)/)
+})
+
+test("guard: the verify command's test isolation (DOBBY_DIR, DOBBY_SECRETS from mktemp), a local app address and GIT_EDITOR=true pass; other values and HOME do not", () => {
+  const WT = `${HOME}/.local/share/dobby/wt/tally-12`
+  const role = ["npm test:*", "git rebase:*"]
+  for (const c of ["DOBBY_DIR=$(mktemp -d) DOBBY_SECRETS=$(mktemp) npm test", `DOBBY_DIR=${WT}/tmp npm test`, "DOBBY_APP_URL=http://localhost:3000 npm test", "GIT_EDITOR=true git rebase --continue"]) assert.equal(decide(c, ctx(role)).allow, true, c)
+  for (const c of ["DOBBY_DIR=/Users/me/.local/share/dobby npm test", "DOBBY_DIR=$X npm test", "DOBBY_APP_URL=http://evil.example npm test", "GIT_EDITOR=vim git rebase --continue", "GIT_EDITOR='sh -c x' git rebase --continue", "HOME=/x npm test", "DOBBY_ROOT=/x npm test", "DOBBY_DIR=$(mktemp -d) npx wrangler deploy"]) assert.ok(decide(c, ctx(role)).deny, c)
+})
+
+test("ticket 2388: a UI ticket's checker and the reviewer read with git (diff, log, status, blame), and the deny rules still refuse writes, --no-index and secrets", async () => {
+  const { checkerArgs } = await import("../src/graphs/ticket.ts")
+  const checker = roleArgs(checkerArgs("layout at 390px wide", false, {})).bash
+  const review = roleArgs((await import("../src/graphs/review.ts")).REVIEW_ARGS).bash
+  for (const allow of [checker, review])
+    for (const c of ["git diff origin/main...HEAD -- src/a.ts", "git log --oneline -5", "git status --short", "git blame -L 1,5 src/a.ts", "git rev-parse HEAD"]) assert.equal(allowed(c, allow), true, c)
+  for (const allow of [checker, review])
+    for (const c of ["git push origin main", "git commit -am x", "git checkout main", "git diff --no-index /etc/passwd a.ts", "git show HEAD:.env", "rm -rf src", "git reset --hard HEAD~1"]) assert.equal(allowed(c, allow), false, c)
 })

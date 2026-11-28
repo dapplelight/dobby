@@ -8,7 +8,7 @@ Dobby does most work without asking. A few things wait for you, because a wrong 
 
 ## Needs you
 
-Everything that waits lands in one list: Needs you on the dashboard, and `#needs-you` in Discord.
+Everything that waits lands in one list: `dobby inbox`, and `#needs-you` in Discord.
 
 - A pull request your preset holds for you
 - A Deploy tap, or a failed deploy

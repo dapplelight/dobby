@@ -11,7 +11,7 @@ import { RUN_ROLE } from "./activity.ts"
 import { hits, isPublic, ownerWords, patterns } from "./privacy.ts"
 
 // ---- 1. the manifest: the only thing the clip is made from ----------------------------------------------------------------------
-export const ROLES = ["Lead", "PM", "Builder", "Tester", "Reviewer", "Designer", "Scout", "Chief of Staff", "Dobby"] as const
+export const ROLES = ["Lead", "PM", "Builder", "Tester", "Reviewer", "Designer", "Coach", "Chief of Staff", "Dobby"] as const
 export const STATES = ["done", "failed", "passed", "changes", "merged"] as const
 const Ev = z.strictObject({
   t: z.number().int(), d: z.number().int().min(0), role: z.enum(ROLES), state: z.enum(STATES), label: z.string().max(60).regex(/^[\w .,:'#()?-]*$/).optional(),

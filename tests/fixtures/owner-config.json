@@ -35,6 +35,20 @@
   "paths": {
     "dashboardDist": "~/projects/dashboard/dist"
   },
+  "chat": {
+    "ticketThreads": true,
+    "statusLine": true,
+    "commentary": true,
+    "fixRounds": true,
+    "deployedPost": true,
+    "morningCards": true,
+    "eveningDigest": true,
+    "usagePost": true,
+    "selfFixNotes": true,
+    "stuckPings": true,
+    "board": "status",
+    "briefMaxLines": 0
+  },
   "discord": {
     "apps": {
       "tally": {

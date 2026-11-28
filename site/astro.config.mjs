@@ -1,5 +1,6 @@
 // @ts-check
 import { fileURLToPath } from "node:url"
+import react from "@astrojs/react"
 import starlight from "@astrojs/starlight"
 import signetDocs, { sidebarFrom } from "@dapplelight/signet-docs"
 import tailwindcss from "@tailwindcss/vite"
@@ -14,8 +15,10 @@ export default defineConfig({
   output: "static",
   // CLI flags like --ui must stay two hyphens.
   markdown: { smartypants: false },
-  vite: { plugins: [tailwindcss()] },
+  // React islands: pre-bundle the CommonJS react-dom entry so the browser gets named exports in dev.
+  vite: { plugins: [tailwindcss()], optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"] } },
   integrations: [
+    react(),
     starlight({
       title: "Dobby",
       description: "Dobby runs Claude Code on your tickets and opens reviewed pull requests.",

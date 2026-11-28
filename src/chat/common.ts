@@ -1,12 +1,11 @@
 // Platform-neutral pieces every chat platform shares: the event and card types, the kv store, and the plain-text formatters.
 import type { DB } from "../db.ts"
 
-export const kv = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-export const setKv = (db: DB, k: string, v: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
+export { kvGet as kv, kvSet as setKv } from "../db.ts"
 
 export type Step = "picked" | "design" | "building" | "verify" | "check" | "merged" | "failed"
 export type Event =
-  | { kind: "ticket"; project: string; ticket: number; title: string; step: Step }
+  | { kind: "ticket"; project: string; ticket: number; title: string; step: Step; /** a review fix round, posted in the original ticket's thread (chat.fixRounds) */ round?: boolean }
   | { kind: "lead" | "program"; project: string }
   | { kind: "shipped" | "idea"; project: string }
   | { kind: "approval" | "review" | "stuck" | "proposal" | "brief" | "health" | "ask" | "team"; key?: string; rich?: Rich } // key: one #needs-you card per key
@@ -23,8 +22,8 @@ export const cut = (s: string, max: number) => (s.length <= max ? s : `${s.slice
 
 /** "2nd try" for try 2 and up, "" for the first. */
 const tryText = (n: number) => (n > 1 ? ` · ${n}${["th", "st", "nd", "rd"][n % 10 > 3 || Math.floor(n / 10) === 1 ? 0 : n % 10]} try` : "")
-/** The ticket thread's one status line: "Step 3 of 5: Tester is checking · 2nd try". */
-export const stepLine = (step: number, what: string, tries = 1) => `Step ${step} of 5: ${what}${tryText(tries)}`
+/** The ticket thread's one status line in plain words, "Doing: what": "Testing: running 3 flows · 2nd try". */
+export const statusLine = (what: string, tries = 1) => `${what}${tryText(tries)}`
 /** Raw tool output for a thread: a "details" label and at most 6 quoted lines (the last ones: that is where the error is). */
 export const detailsBlock = (out: string) => `details\n${out.split("\n").map((l) => l.trim()).filter(Boolean).slice(-6).map((l) => `> ${cut(l, 200)}`).join("\n")}`
 const GH_PLAIN: [RegExp, string][] = [

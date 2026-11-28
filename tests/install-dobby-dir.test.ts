@@ -91,3 +91,15 @@ test("the service file records DOBBY_DIR, so uninstall in the same install finds
   writeFileSync(`${f}/svc2`, plan(os, { ...s, dir: undefined }).text)
   assert.equal(withDir(undefined, () => sameInstall(`${f}/svc2`)), true)
 })
+
+test("startPid: a live own pid counts; a missing row or a pid owned by another user (EPERM) is stale", async () => {
+  const { default: Database } = await import("better-sqlite3")
+  const { startPid } = await import("../src/install.ts")
+  const db = new Database(":memory:")
+  db.exec("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
+  const set = (v: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES ('start:pid', ?)").run(v)
+  assert.equal(startPid(db), 0)
+  set(String(process.pid)); assert.equal(startPid(db), process.pid)
+  // pid 1 is root's: kill(1, 0) is EPERM for a normal user, which must read as stale
+  if (process.getuid?.() !== 0) { set("1"); assert.equal(startPid(db), 0) }
+})

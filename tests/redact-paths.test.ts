@@ -90,6 +90,26 @@ test("scan RULES: the new patterns catch the secret and leave ordinary text alon
   }
 })
 
+test("notify: a post that times out is logged as maybe-delivered, with its first line and the outbox path", async () => {
+  writeFileSync(process.env.DOBBY_SECRETS!, "DISCORD_BOT_TOKEN=bot\n")
+  const { open } = await import("../src/db.ts")
+  const { setKv } = await import("../src/discord.ts")
+  setKv(open(), "discord:wh:needs-you", "id/token")
+  const { asIs, notify } = await import("../src/notify.ts")
+  const slow = (async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError") }) as unknown as typeof fetch
+  const said: string[] = [], err = console.error
+  console.error = (t: string) => said.push(t)
+  try { assert.equal(await notify("Merged · tally #7\nmore", slow, undefined, { kind: "approval" }, asIs), false) } finally { console.error = err }
+  assert.equal(said.length, 1)
+  assert.match(said[0], /may or may not have arrived: "Merged · tally #7"/)
+  assert.ok(said[0].includes(`${dir}/outbox.log`))
+  // any other failure stays quiet on the terminal
+  said.length = 0
+  console.error = (t: string) => said.push(t)
+  try { await notify("x", (async () => { throw new Error("socket closed") }) as unknown as typeof fetch, undefined, { kind: "approval" }, asIs) } finally { console.error = err }
+  assert.equal(said.length, 0)
+})
+
 test("redact: an error thrown by Discord reaches outbox.log without the secret", async () => {
   writeFileSync(process.env.DOBBY_SECRETS!, "DISCORD_BOT_TOKEN=bot\n")
   const { open } = await import("../src/db.ts")

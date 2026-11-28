@@ -18,10 +18,13 @@ const { config, setConfig } = await import("../src/config.ts")
 const cliJson = (extra: Record<string, unknown> = {}) => JSON.stringify({ windows: [{ key: "five_hour", percentUsed: 40, msToReset: 3600_000 }, { key: "seven_day", percentUsed: 60, msToReset: 4 * 86_400_000 }], ...extra })
 const quiet = (() => {}) as typeof L.fixed
 
-test("a stale reading that cannot be refreshed is no reading: pacing falls back instead of using it", () => {
+test("a stale reading that cannot be refreshed paces on an estimate; pacing.stale cap falls back to the daily cap", () => {
   const db = open(":memory:")
-  assert.equal(L.readUsage(db, () => cliJson({ snapshotAgeMs: 31 * 60_000 }), Date.now(), quiet, () => false, () => false), null)
-  assert.notEqual(L.readUsage(db, () => cliJson({ snapshotAgeMs: 5 * 60_000 }), Date.now(), quiet, () => false, () => false), null)
+  assert.ok(L.readUsage(db, () => cliJson({ snapshotAgeMs: 31 * 60_000 }), Date.now(), quiet, () => false, () => false)!.estimatedFrom! > 0)
+  assert.equal(L.readUsage(db, () => cliJson({ snapshotAgeMs: 5 * 60_000 }), Date.now(), quiet, () => false, () => false)!.estimatedFrom, undefined)
+  const before = config()
+  setConfig({ ...before, pacing: { ...before.pacing, stale: "cap" } })
+  try { assert.equal(L.readUsage(open(":memory:"), () => cliJson({ snapshotAgeMs: 31 * 60_000 }), Date.now(), quiet, () => false, () => false), null) } finally { setConfig(before) }
 })
 
 test("budget: builds already running count against the week cap", () => {

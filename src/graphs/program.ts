@@ -11,18 +11,16 @@
 import { actionOf, isSize, sizeGuide, smallest, withAction } from "../sizes.ts"
 import { paused } from "../pause.ts"
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph"
-import type { DB } from "../db.ts"
+import { kvGet, kvSet, type DB } from "../db.ts"
 import { chatOn as discordOn, platform } from "../chat/platform.ts"
 import { clip } from "../notify.ts"
-import { fixed, addTicket, claude, getTicket, loadRole, netRun, policyCtx, setTicket, short, type ARun, type Ticket } from "../lib.ts"
+import { fixed, projectNote, addTicket, claude, getTicket, loadRole, netRun, policyCtx, setTicket, short, type ARun, type Ticket } from "../lib.ts"
 import { needsOwner } from "./lead.ts"
 
 export type Program = { id: number; project: string; title: string; goal: number | null; source_ticket: number | null; status: string; checks: number }
 const DONE = ["shipped", "declined"]
 const MAX_CHECKS = 2, MAX_GAPS = 3, MAX_PR_LOOKUPS = 5, PR_RECHECK_MS = 10 * 60_000
 
-const kvGet = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-const kvSet = (db: DB, k: string, v: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
 const now = () => new Date().toISOString()
 
 export const openPrograms = (db: DB, project: string) => db.prepare("SELECT * FROM programs WHERE project=? AND status='open' ORDER BY id").all(project) as Program[]
@@ -74,7 +72,7 @@ export function moveForward(db: DB, project: string): string[] {
     if (next?.status === "backlog") setTicket(db, next.id, { status: "ready" }), out.push(`#${next.id} is next in "${pg.title}"`)
   }
   // one line per pass, not one per ticket: a program with several failures was a burst in #system-status (#640)
-  if (requeued.length) fixed(db, requeued.length === 1 ? `${project}: "${requeued[0]}" failed. The Program Manager re-queued it once with Tester's notes.` : `${project}: ${requeued.length} program tickets failed. The Program Manager re-queued each once with Tester's notes:\n${requeued.map((x) => `• ${x}`).join("\n")}`)
+  if (requeued.length) projectNote(db, project, requeued.length === 1 ? `${project}: "${requeued[0]}" failed. The Program Manager re-queued it once with Tester's notes.` : `${project}: ${requeued.length} program tickets failed. The Program Manager re-queued each once with Tester's notes:\n${requeued.map((x) => `• ${x}`).join("\n")}`)
   return out
 }
 
@@ -129,7 +127,7 @@ export function buildProgramGraph(db: DB, deps: Deps = { run: netRun, claude, up
       // text-only (--tools ""): eligible for API credits
       const r = await deps.claude(db, {
         project: s.project, kind: "launch-check", model: role.meta.model ?? "sonnet", effort: role.meta.effort, args: ["--setting-sources", "project", "--tools", ""],
-        prompt: `${role.body.replaceAll("{project}", s.project)}\n\nSIZES (smallest first): ${sizeGuide()} Builders take: ${withAction("build").join(", ") || "none"}.\n\nPROGRAM: ${pg.title}\n\nPRD:\n${prd ?? "(none: judge by the program title and the tickets)"}\n\nTICKETS:\n${ts.map((t) => `#${t.id} [${t.status}] ${t.title} | done when: ${clip(t.done_when, 300)}`).join("\n")}`,
+        prompt: `${role.body.replaceAll("{project}", s.project)}\n\nSIZES (smallest first): ${sizeGuide()} Builders take: ${withAction("build", s.project).join(", ") || "none"}.\n\nPROGRAM: ${pg.title}\n\nPRD:\n${prd ?? "(none: judge by the program title and the tickets)"}\n\nTICKETS:\n${ts.map((t) => `#${t.id} [${t.status}] ${t.title} | done when: ${clip(t.done_when, 300)}`).join("\n")}`,
       })
       const v = r.ok ? parseLaunch(r.text) : null
       const gaps = (v?.gaps ?? []).filter((g) => !needsOwner(`${g.title} ${g.done_when ?? ""}`, undefined, { ownerWords: policyCtx(s.project).ownerWords })).slice(0, MAX_GAPS)
@@ -140,7 +138,7 @@ export function buildProgramGraph(db: DB, deps: Deps = { run: netRun, claude, up
       } else {
         const pos = ts.length
         gaps.forEach((g, i) => {
-          const { id } = addTicket(db, { project: s.project, title: g.title.trim(), done_when: g.done_when ?? "", size: isSize(g.size) && actionOf(g.size) === "build" ? g.size : smallest(), goal: pg.goal })
+          const { id } = addTicket(db, { project: s.project, title: g.title.trim(), done_when: g.done_when ?? "", size: isSize(g.size) && actionOf(g.size, s.project) === "build" ? g.size : smallest(), goal: pg.goal })
           setTicket(db, id, { status: "backlog", note: `Program Manager: launch gap in "${pg.title}"` })
           db.prepare("INSERT OR IGNORE INTO program_tickets VALUES (?,?,?)").run(pg.id, id, pos + i)
         })

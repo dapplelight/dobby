@@ -3,7 +3,11 @@ import { weekCapSetting } from "./lib.ts"
 import { landingText, weekLanding } from "./queue-math.ts"
 import { clip, shortTitle } from "./notify.ts"
 import { scoreboard } from "./view.ts"
-import { zoned, zonedDay } from "./config.ts"
+import { goalLines } from "./goalreport.ts"
+import { config, zoned, zonedDay } from "./config.ts"
+import { verifyBoardLine } from "./verify-board.ts"
+import { inbox } from "./dashboard.ts"
+import { experimentCards, experimentLine } from "./experiment-card.ts"
 import type { DB } from "./db.ts"
 import type { Facts } from "./graphs/cos.ts"
 
@@ -17,17 +21,17 @@ export type Brief = {
   building: { project: string; queued: number; next: string }[]
   paused: string[]
   budget: { fiveHourPct: number | null; weekPct: number | null; landsPct: number | null; landsText?: string | null; resetAt: string | null; stopPct: number }
-  week?: { opened: number; sentBack: number; merged: number; worst: Item[] }
+  week?: { opened: number; sentBack: number; merged: number; goals?: string[]; verified?: string; experiments?: string[]; parked?: number; worst: Item[] } // experiments: one line per running experiment (src/experiment-card.ts); verified: the verifyBoard line (src/verify-board.ts), only when verifyBoard.enabled
   lost: string[]
 }
 
 /** Money never leaves the finance app: any amount with a currency sign or code becomes [amount]. */
 export const noMoney = (s: string) => s.replace(/(?:[$₹€£]|\b(?:rs|inr|usd)\.?)\s?\d+(?:[,.]\d+)*(?:\s?(?:k|lakhs?|cr|crores?)\b)?/gi, "[amount]")
 
-/** A ticket title for people. Never empty and never only a number: those came from path or id fragments (see shortTitle). */
-export function titleOf(title: string, id?: number) {
+/** A ticket title for people. Never empty and never a number (a ticket number is not a name): those came from path or id fragments (see shortTitle). */
+export function titleOf(title: string, _id?: number) {
   const t = noMoney(shortTitle(title))
-  return /[A-Za-z]{2}/.test(t) ? t : id ? `Ticket #${id}` : "A ticket"
+  return /[A-Za-z]{2}/.test(t) ? t : "A ticket"
 }
 
 const lead = (f: Facts, key: string) => f.leads.flatMap((l) => l.text.split("\n").filter((x) => x.startsWith(`${key}: `) && !/: (none|-)$/.test(x)).map((x) => ({ project: l.project, text: x.slice(key.length + 2) })))
@@ -64,7 +68,7 @@ export function buildBrief(db: DB, f: Facts, now = Date.now(), lost: string[] = 
       landsPct: land?.pct ?? null, landsText: land && u ? landingText(land, weekCapSetting()) : null, // straight-line pace, capped at the stop (weekLanding)
       resetAt: u ? new Date(now + u.weekMsToReset).toISOString() : null, stopPct: weekCapSetting(),
     },
-    week: sb ? { opened: sb.opened, sentBack: sb.sentBack, merged: sb.merged, worst: sb.sentBackPrs.slice(0, 3).map((p) => ({ project: p.repo.split("/")[1], id: p.pr, title: p.title ?? `PR #${p.pr}`, pr: p.url, note: `${p.rounds} round${p.rounds === 1 ? "" : "s"} of changes` })) } : undefined,
+    week: sb ? { opened: sb.opened, sentBack: sb.sentBack, merged: sb.merged, goals: goalLines(db, 7, now), verified: config().verifyBoard?.enabled ? verifyBoardLine(db, config().verifyBoard?.days ?? 30, now) : undefined, experiments: experimentCards(db, config()).map(experimentLine), parked: inbox(db, now).parked.length, worst: sb.sentBackPrs.slice(0, 3).map((p) => ({ project: p.repo.split("/")[1], id: p.pr, title: p.title ?? `PR #${p.pr}`, pr: p.url, note: `${p.rounds} round${p.rounds === 1 ? "" : "s"} of changes` })) } : undefined,
     lost,
   }
 }
@@ -77,7 +81,8 @@ const dayLabel = (day: string) => {
   return `${p.weekday} ${p.day} ${p.month}`
 }
 const at = (iso: string) => { const z = zoned(Date.parse(iso)); return `${new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short" }).format(z)} ${z.toISOString().slice(11, 16)}` }
-export const FOOTER = "-# Sent by Dobby · full list on the dashboard: Activity"
+export const BRIEF_HEAD = "## Morning summary"
+export const FOOTER ="-# Sent by Dobby · full list on the dashboard: Activity"
 
 /** The summary as sections (heading + body each), most items per section `max`. Empty sections are left out. */
 export function briefSections(b: Brief, max = 5): string[] {
@@ -85,13 +90,13 @@ export function briefSections(b: Brief, max = 5): string[] {
   const bud = b.budget
   const budget = bud.weekPct === null ? "Unknown" : `Week ${bud.weekPct}%${bud.landsPct === null ? "" : `, ${bud.landsText ?? `on pace to land at ${bud.landsPct}% (stop ${bud.stopPct}%)`}`}${bud.resetAt ? `, resets ${at(bud.resetAt)}` : ""}${bud.fiveHourPct === null ? "" : ` · 5-hour ${bud.fiveHourPct}%`}`
   const out = [
-    `## Morning summary · ${dayLabel(b.day)}\n${b.doFirst ? `**Do first:** ${line(b.doFirst)}` : "Nothing needs you today."}`,
+    `${BRIEF_HEAD} · ${dayLabel(b.day)}\n${b.doFirst ? `**Do first:** ${line(b.doFirst)}` : "Nothing needs you today."}`,
     ...list("Also for you", b.forYou.map((i) => line(i))),
     ...list("Shipped", b.shipped.map((i) => line(i))),
     ...list("Failed", b.failed.map((i) => line(i, ": "))),
     ...list("Building today", b.building.map((x) => `${esc(x.project)}: ${x.queued} queued, next "${esc(x.next)}"`)),
     ...list("Paused", b.paused.map(esc)),
-    ...(b.week ? [`### This week\n${b.week.opened} PRs opened · ${b.week.sentBack} needed changes · ${b.week.merged} merged${b.week.worst.map((i) => `\n- ${line(i)}`).join("")}`] : []),
+    ...(b.week ? [`### This week\n${b.week.opened} PRs opened · ${b.week.sentBack} needed changes · ${b.week.merged} merged${b.week.verified ? `\n${esc(b.week.verified)}` : ""}${(b.week.experiments ?? []).map((l) => `\n${esc(l)}`).join("")}${(b.week.goals ?? []).map((l) => `\n${esc(l)}`).join("")}${b.week.parked ? `\n${b.week.parked} ${b.week.parked === 1 ? "item" : "items"} parked this week. ${b.week.parked === 1 ? "It waits" : "They wait"} under Parked on Home, and one tap brings ${b.week.parked === 1 ? "it" : "each"} back.` : ""}${b.week.worst.map((i) => `\n- ${line(i)}`).join("")}`] : []),
     ...list("Not posted", b.lost.map(esc)),
     `### Budget\n${budget}`,
   ]

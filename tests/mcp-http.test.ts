@@ -39,13 +39,13 @@ const result = (body: string) => {
 }
 const INIT = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } }
 
-test("initialize and tools/list with the bearer token: 200 and the five tools", async () => {
+test("initialize and tools/list with the bearer token: 200 and the seven tools", async () => {
   const s = setup()
   const i = await s.rpc("initialize", INIT)
   assert.equal(i.status, 200)
   const l = await s.rpc("tools/list")
   assert.equal(l.status, 200)
-  assert.deepEqual(result(await l.text()).result?.tools?.map((t) => t.name), ["dobby_read", "dobby_docs", "dobby_ticket", "dobby_pause", "dobby_decide"])
+  assert.deepEqual(result(await l.text()).result?.tools?.map((t) => t.name), ["dobby_read", "job_status", "dobby_setup_progress", "dobby_docs", "dobby_ticket", "dobby_pause", "dobby_decide", "dobby_setup"])
   const x = await s.rpc("tools/list", {}, { "x-foreman-token": TOKEN }) // the dashboard's own header works too
   assert.equal(x.status, 200)
 })

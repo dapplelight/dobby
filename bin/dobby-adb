@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+// The Device Tester's only shell command (src/device.ts): a short verb becomes one adb call pinned to the phone and package of the
+// run in progress. Anything else is refused here, before adb runs.
+import { spawnSync } from "node:child_process"
+import { writeFileSync } from "node:fs"
+import { adbArgs, NEEDS_FOCUS, onScreen, readActive, USAGE } from "../src/device.ts"
+
+const cmd = process.argv.slice(2)
+let a
+try { a = readActive() } catch { console.error("dobby-adb: no device check is running"); process.exit(2) }
+const args = adbArgs(cmd, a)
+if (typeof args === "string") { console.error(`dobby-adb: not allowed. Usage: ${args === USAGE ? USAGE : `dobby-adb ${args}`}`); process.exit(2) }
+if (NEEDS_FOCUS(cmd[0]) && !onScreen(String(spawnSync("adb", ["-s", a.serial, "shell", "dumpsys", "window"], { timeout: 20_000, maxBuffer: 32 * 1024 * 1024 }).stdout ?? ""), a.package)) {
+  console.error("dobby-adb: the app is not on screen; run `dobby-adb launch` first (another app's screen is never read or tapped)"); process.exit(3)
+}
+const r = spawnSync("adb", ["-s", a.serial, ...args], { timeout: 60_000, maxBuffer: 32 * 1024 * 1024 })
+if (cmd[0] === "shot") {
+  if (r.status !== 0) { console.error(String(r.stderr)); process.exit(1) }
+  writeFileSync(`${a.shots}/${cmd[1]}.png`, r.stdout)
+  console.log(`${a.shots}/${cmd[1]}.png`)
+} else {
+  process.stdout.write(r.stdout ?? "")
+  process.stderr.write(r.stderr ?? "")
+  process.exit(r.status ?? 1)
+}

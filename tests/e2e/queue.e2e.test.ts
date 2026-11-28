@@ -45,7 +45,8 @@ test("builders paused: the tick starts nothing until they are resumed", () => {
     w.dobby("pause", "builders")
     const out = w.tick().out
     assert.deepEqual(claimed(out), [])
-    assert.match(out, /stops: builders builders paused by the owner/)
+    assert.match(out, /stops: builders paused by the owner/)
+    assert.doesNotMatch(out, /builders builders/)
     assert.equal(w.ticket(id).status, "ready")
     assert.deepEqual(w.roles(), [])
     w.dobby("resume", "builders")

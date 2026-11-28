@@ -17,7 +17,7 @@ dobby safety explain "Add Stripe refunds to the orders page"
 | --- | --- |
 | `auto` | Normal review, then merge. |
 | `review` | A strict review on the strongest model, then merge. |
-| `owner` | Dobby opens a draft pull request and reviews it, and you merge it with `dobby merge <id>` or the Merge button on the dashboard. |
+| `owner` | Dobby opens a draft pull request and reviews it, and you merge it with `dobby merge <id>`. |
 | `never` | Agents do not take the ticket. |
 
 ## Presets

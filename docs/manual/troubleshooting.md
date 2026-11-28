@@ -1,6 +1,6 @@
 ---
 title: "Fix common problems"
-description: "What to do when nothing builds, pull requests never merge, a ticket fails, or the background jobs or dashboard do not run."
+description: "What to do when nothing builds, pull requests never merge, a ticket fails, or the background jobs do not run."
 sidebar: { group: Guides, order: 11 }
 ---
 
@@ -11,11 +11,15 @@ dobby doctor
 ```
 
 ```text title="Output"
-✗ background jobs: not loaded: dashboard
+✗ background jobs: not loaded: tick
     fix: dobby jobs install
 ```
 
+The last line sums up what works, for example `Ready to build and open PRs · merges paused · deploy not set up`.
+
 Every row is in [Doctor checks](doctor.md).
+
+When setup's clean-copy install or test fails, it says which kind it is: missing service, missing environment variable, wrong command, timeout, or real failing tests. It offers the fix for that kind first; "add anyway with tests off" is the last choice. Builds never get your `.env` file.
 
 ## Nothing is building
 
@@ -33,7 +37,7 @@ dobby status
 
 ## Pull requests never merge
 
-A fresh install keeps merges paused:
+When `dobby init` finishes on a fresh install, it pauses merges:
 
 ```bash title="Terminal"
 dobby resume merges
@@ -53,6 +57,8 @@ dobby queue 41
 ```
 
 The first command shows why it stopped. Fix the ticket text, then queue it again.
+
+If it stopped with `could not read Username for 'https://github.com'` and your GitHub access comes only from a `GH_TOKEN` variable, git has no stored login. Run `gh auth login`, then `gh auth setup-git`.
 
 ## Jobs fail after `npx dobby-ai init`
 
@@ -84,13 +90,9 @@ Log in on the Mac's screen once, or turn on auto-login. Then run `dobby jobs ins
 
 </details>
 
-## The dashboard does not load
+## Report a problem
 
-```bash title="Terminal"
-dobby jobs status
-```
-
-If `dashboard` is not loaded, run `dobby jobs install`.
+Open an issue with the "I got stuck" template. It asks for the output of `dobby doctor`, the last 50 lines of `dobby status` and `dobby trace <id>`. Nothing is sent for you: copy the output yourself and delete anything private first.
 
 ## Ask Claude to help
 

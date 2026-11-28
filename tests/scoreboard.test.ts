@@ -34,7 +34,7 @@ test("scoreboard: 7-day counts, rounds, old fails and fix tickets", () => {
   assert.equal(sb.opened, 2) // PRs 1 and 2; PR 3 opened 9 days ago
   assert.equal(sb.sentBack, 1)
   assert.equal(sb.merged, 1) // ticket 1; ticket 3 is old, ticket 2 is a fix
-  assert.deepEqual(sb.sentBackPrs, [{ repo: "o/tally", pr: 1, url: "https://github.com/o/tally/pull/1", title: "Thing 1", rounds: 2 }])
+  assert.deepEqual(sb.sentBackPrs, [{ repo: "o/tally", pr: 1, url: "https://github.com/o/tally/pull/1", title: "Thing 1: details", rounds: 2 }])
 })
 
 test("scoreboardText: singular, plural, +N more after 5", () => {

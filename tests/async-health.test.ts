@@ -1,6 +1,6 @@
 // Non-blocking shell, listener lanes, PR sweep pacing, graph.db/kv pruning, pipeline health checks, log stamps, schema guards. Offline.
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { test } from "node:test"
 import Database from "better-sqlite3"
@@ -12,7 +12,7 @@ process.env.DOBBY_SECRETS = `${dir}/secrets.env`
 const { runAsync, shAsync, stampLogs, timeoutMs, TIMEOUTS, addTicket, setTicket } = await import("../src/lib.ts")
 const { open, addColumn, STATUSES, graphSaver, pruneCheckpoints, pruneKv, dailyPrune, logRun, logCheck } = await import("../src/db.ts")
 const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
-const waitDead = async (pid: number) => { for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20)); return !alive(pid) }
+const waitDead = async (pid: number) => { for (let i = 0; i < 150 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20)); return !alive(pid) }
 
 test("runAsync: argument arrays, stdout on success, stdout+stderr+why on failure, keep, all", async () => {
   assert.deepEqual(await runAsync("node", ["-e", "process.stdout.write('hi'); process.stderr.write('warn')"]), { ok: true, out: "hi" })
@@ -29,12 +29,15 @@ test("runAsync: argument arrays, stdout on success, stdout+stderr+why on failure
 test("runAsync: a timeout or abort SIGKILLs the whole process group; leftovers die when the command exits", async () => {
   const pidFile = `${dir}/grandchild.pid`
   const t0 = Date.now()
-  const r = await runAsync("zsh", ["-c", `sleep 30 & echo $! > ${pidFile}; wait`], { timeoutMs: 300 })
+  // 1 s, not less: under full-suite load a shorter timeout can kill zsh before it writes the pid file
+  const r = await runAsync("zsh", ["-c", `sleep 30 & echo $! > ${pidFile}; wait`], { timeoutMs: 1000 })
   assert.equal(r.ok, false)
   assert.equal(r.timedOut, true)
-  assert.match(r.out, /timed out after 0 s: stopped/)
+  assert.match(r.out, /timed out after 1 s: stopped/)
   assert.ok(Date.now() - t0 < 5000)
-  assert.ok(await waitDead(Number(readFileSync(pidFile, "utf8"))), "the background sleep in the group is gone too")
+  const gc = Number(readFileSync(pidFile, "utf8"))
+  assert.ok(gc > 0, "zsh wrote the background sleep's pid before the timeout") // 0 would make kill(0, 0) hit our own group
+  assert.ok(await waitDead(gc), "the background sleep in the group is gone too")
   const ac = new AbortController()
   const p = runAsync("sleep", ["30"], { signal: ac.signal })
   setTimeout(() => ac.abort(), 50)
@@ -241,7 +244,7 @@ test("pipeline health: each check, one #needs-you line per problem per day, Heal
   assert.equal(Object.fromEntries(pipelineChecks(db3, env).map((x) => [x.check, x])).claude.ok, true) // found again: cleared
 
   // big database files
-  writeFileSync(`${home}/graph.db`, ""); writeFileSync(`${home}/graph.db-wal`, Buffer.alloc(501 * 1048576))
+  writeFileSync(`${home}/graph.db`, ""); writeFileSync(`${home}/graph.db-wal`, ""); truncateSync(`${home}/graph.db-wal`, 501 * 1048576) // sparse: same size, no disk used
   assert.match(byName()["graph.db"].text, /graph\.db is 501 MB/)
 
   // the watch: stored for the board, each problem once a day
@@ -279,5 +282,10 @@ test("pipeline health: a ticket that has not moved for 24 hours, reviews skipped
   const sent: string[] = []
   await pipelineWatch(db, async (x) => void sent.push(x), env)
   await pipelineWatch(db, async (x) => void sent.push(x), env)
-  assert.equal(sent.filter((s) => /not moved for over 24 hours|skipped for 3 hours|budget cap for 4 hours/.test(s)).length, 3)
+  assert.equal(sent.filter((s) => /not moved for over 24 hours|skipped for 3 hours|held for 4 hours/.test(s)).length, 3)
+  // the same decision the builders act on: a build started after the hold began means the hold lifted, and the scan's own reason is named
+  db.prepare("INSERT INTO kv VALUES ('review:scan:last', ?)").run(JSON.stringify({ at: T, skipped: "usage unreadable: 1 builds in the last 5h already" }))
+  db.prepare("INSERT INTO runs (kind, project, model, ok, at) VALUES ('build', 'tally', 'x', 1, ?)").run(new Date(T - H).toISOString())
+  assert.deepEqual(bad(), ["stuck", "reviews"])
+  assert.match(pipelineChecks(db, env).find((h) => h.check === "reviews")!.text, /usage unreadable/)
 })

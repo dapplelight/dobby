@@ -87,29 +87,51 @@ test("init: GitHub signed out blocks setup with the fix; no repos and no termina
   } finally { w.clean() }
 })
 
-test("init: a repo whose test command fails is left out, with the command to fix", () => {
+test("init --yes: the only repo fails its tests on main, so it is added with a warning and the config is written (doctor, status and start do not send you back to init)", () => {
   const { w, repos, ledger } = fresh()
   try {
     writeFileSync(`${ledger}/Makefile`, "test:\n\t@echo 2 tests failed; exit 1\n")
     w.git(ledger, "commit", "-qam", "break") // verify runs on the committed base, not the working copy
     const r = init(w, repos)
+    assert.equal(r.code, 0, r.out)
     assert.match(r.out, /✗ ledger: test failed \(\d+s\)/)
     assert.match(r.out, /2 tests failed[\s\S]*Error 1/)
     assert.match(r.out, /Full output: .*dobby-verify-ledger-test\.log/)
-    assert.match(r.out, /ledger is left out until `make test` passes on main/)
-    assert.ok(!existsSync(`${w.root}/drafts/ledger.md`), "no draft for a repo that does not pass")
+    assert.match(r.out, /ledger is added although `make test` fails on main/)
+    assert.match(r.out, /excuse only failing tests that Dobby can name/, "the warning must not promise an excuse for output it cannot parse")
+    assert.match(r.out, /Settings saved in/)
+    assert.doesNotMatch(r.out, /No project is ready/)
+    assert.match(readFileSync(`${w.root}/drafts/ledger.md`, "utf8"), /verify: make test\n/, "the real command is kept; tickets excuse tests that already fail on main")
+    assert.ok(existsSync(`${w.root}/config.json`))
+    for (const cmd of [["doctor"], ["status"]]) {
+      const out = w.dobby(...cmd).out
+      assert.doesNotMatch(out, /config: none yet|run dobby migrate first|fix: dobby init/, `${cmd[0]}: ${out}`)
+    }
   } finally { w.clean() }
 })
 
-test("init: when no repo passes, setup stops there and says no project is ready (nothing saved, exit 1)", () => {
+test("init --yes: a repo whose install fails on main is left out (tickets only excuse failing tests), and with no other repo setup stops with exit 1", () => {
   const { w, repos, ledger } = fresh()
   try {
-    writeFileSync(`${ledger}/Makefile`, "test:\n\t@echo 2 tests failed; exit 1\n")
-    w.git(ledger, "commit", "-qam", "break") // verify runs on the committed base
+    writeFileSync(`${ledger}/Makefile`, "install:\n\t@echo install broke; exit 1\ntest:\n\t@echo all good\n")
+    w.git(ledger, "commit", "-qam", "broken install")
+    const r = init(w, repos)
+    assert.equal(r.code, 1, r.out)
+    assert.match(r.out, /✗ ledger: install failed/)
+    assert.match(r.out, /ledger is left out until `make install` passes on main/)
+    assert.doesNotMatch(r.out, /is added although|Settings saved/)
+    assert.ok(!existsSync(`${w.root}/config.json`))
+  } finally { w.clean() }
+})
+
+test("init --yes: a repo whose test command is missing is still not picked, and no repo at all stops with exit 1 (nothing saved)", () => {
+  const { w, repos, ledger } = fresh()
+  try {
+    rmSync(`${ledger}/Makefile`)
+    w.git(ledger, "commit", "-qam", "no tests")
     const r = init(w, repos)
     assert.equal(r.code, 1, r.out)
     assert.match(r.out, /No project is ready, so setup stops here\./)
-    assert.match(r.out, /dobby init --yes never adds a repo that fails\. Run dobby init without --yes to add one anyway or set its test command/)
     assert.doesNotMatch(r.out, /Settings saved|Merges are paused/)
     assert.ok(!existsSync(`${w.root}/config.json`))
   } finally { w.clean() }

@@ -39,6 +39,11 @@ test("classify: migrations come from the changed files and their SQL, never from
   assert.deepEqual(S.sqlFromDiff("diff --git a/m/1.sql b/m/1.sql\n--- a/m/1.sql\n+++ b/m/1.sql\n+CREATE TABLE a (x int);\n diff --git a/src/a.ts b/src/a.ts\n").map((x) => x.path), ["m/1.sql"])
 })
 
+test("classify: an undefined path in the changed files does not crash (#1489)", async () => {
+  const r = await S.classify({ text: "Add a button", files: ["src/a.ts", undefined as unknown as string] }, { safety: cfg({ classifier: "none" }) })
+  assert.deepEqual(r.categories, [])
+})
+
 test("presets and overrides: strict, balanced, autonomous, rules on top, a repo file can only tighten", () => {
   assert.equal(S.resolve(cfg({ preset: "strict" })).deploys, "owner")
   const b = S.resolve(base)

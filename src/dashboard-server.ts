@@ -9,7 +9,7 @@ import { createAdaptorServer, type HttpBindings } from "@hono/node-server"
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import type { Server } from "node:http"
-import { config, expand } from "./config.ts"
+import { config, expand, windowStart } from "./config.ts"
 import { extname, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { DB } from "./db.ts"
@@ -17,24 +17,37 @@ import { UserError } from "./actions.ts"
 import { DATA, open as openWritable } from "./db.ts"
 import { reviewsPage, snapshot, ticketDetail } from "./dashboard.ts"
 import { findingById } from "./findings.ts"
-import { diffReader, diffTextReader } from "./diffstat.ts"
+import { diffReader, diffTextReader, outsideReader } from "./diffstat.ts"
 import { NewTicket, type Held } from "./api-schema.ts"
 import { isSize } from "./sizes.ts"
-import { doTimeoutMs, loadProjects, readUsage, timeoutMs } from "./lib.ts"
-import { limitsNow } from "./view.ts"
+import { doTimeoutMs, loadProjects, timeoutMs } from "./lib.ts"
+import { limitsLive } from "./view.ts"
 import { ensureToken, readSecrets, redact } from "./notify.ts"
 import { bodyLimit } from "hono/body-limit"
-import { mountMcp } from "@nimit9/signet-server/mcp/hono"
+import { mountMcp } from "@dapplelight/signet-server/mcp/hono"
 import { createDobbyServer } from "./mcp.ts"
-import { noteUse, showText as statsShow } from "./stats.ts"
+import { noteEvent, noteUse, showText as statsShow } from "./stats.ts"
+import { PAGES } from "./stats-schema.ts"
 import { real, type Deps } from "./actions.ts"
 import { activityPage, freshEvents, KINDS as ACTIVITY_KINDS, morningSummary, type ActivityKind } from "./activity.ts"
 import { spendPage } from "./spend.ts"
+import { watchHistory } from "./watch.ts"
 // Settings, Team and First run (PR 6)
 import { ConfigError, configView, prepareSet } from "./config-edit.ts"
 import { ROLES_DIR, MAX_ROLE, isEdited, roleText, teamView } from "./dashboard-team.ts"
 import { healthView, providersView, schedulesView, welcomeView, type HealthView, type ProvidersView } from "./dashboard-settings.ts"
 import { apiKeyMode, type Project } from "./lib.ts"
+import { doneFor } from "./done.ts"
+const doneModes = (ps: Record<string, object>) => Object.fromEntries(Object.entries(ps).map(([n, p]) => [n, doneFor(p as Project).doneWhenRequired]))
+/** The project fields every snapshot carries: names, done-when mode, paused/test flags (test = config `dashboard.testProjects`) and the list-toolbar settings. */
+const projectFields = (ps: Record<string, object>) => {
+  const d = config().dashboard, test = new Set(d?.testProjects ?? [])
+  return {
+    projects: Object.keys(ps), doneModes: doneModes(ps),
+    projectFlags: Object.fromEntries(Object.entries(ps).map(([n, p]) => [n, { paused: !!(p as { paused?: boolean }).paused, test: test.has(n) }])),
+    listPrefs: { hideTest: d?.hideTestProjects ?? true, hidePaused: d?.hidePausedProjects ?? true, sort: d?.defaultSort ?? "needs" },
+  }
+}
 import { createSetup, type SetupDeps } from "./dashboard-setup.ts"
 
 export const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"])
@@ -69,7 +82,7 @@ function spaCsp(indexHtml: string) {
 }
 
 /** No built app: say what to run. */
-const NOT_BUILT = "<!doctype html><meta charset=utf-8><title>dobby</title><p>The dashboard is not built. In a checkout run <code>npm run build</code>; from npm, reinstall dobby-ai."
+const NOT_BUILT = "<!doctype html><meta charset=utf-8><title>dobby</title><p>The dashboard is not built. In a checkout run <code>npm run build</code>; the public npm package does not include the dashboard."
 
 export function parseArgs(a: string[]) {
   const val = (flag: string) => { const i = a.indexOf(flag); return i < 0 ? undefined : a[i + 1] }
@@ -113,7 +126,7 @@ function authed(c: Ctx, token?: string) {
 /** tunnel: listens on loopback for a local HTTPS tunnel (Tailscale Serve, cloudflared), so every request needs the token, as off loopback. pollMs and heartbeatMs are for the live stream (tests shorten them). */
 /** Where Settings, Team and First run read from. Tests inject all of them; the real server uses the defaults. */
 type SettingsOpts = { configFile?: string; repoConfig?: string; projects?: () => Record<string, { repo: string; base: string; paused: boolean }>; rolesDir?: string; overrideDir?: string; checks?: () => Promise<import("./checks.ts").Check[]>; providers?: () => Promise<ProvidersView> }
-type Opts = { setup?: SetupDeps; host: string; mcp?: { db: DB; deps?: Deps }; tunnel?: boolean; token?: string; now?: () => number; dist?: string; exec?: Exec; diff?: ReturnType<typeof diffReader>; diffText?: ReturnType<typeof diffTextReader>; limits?: () => unknown; pollMs?: number; heartbeatMs?: number } & SettingsOpts
+type Opts = { setup?: SetupDeps; host: string; mcp?: { db: DB; deps?: Deps }; tunnel?: boolean; token?: string; now?: () => number; dist?: string; exec?: Exec; diff?: ReturnType<typeof diffReader>; diffText?: ReturnType<typeof diffTextReader>; outside?: ReturnType<typeof outsideReader>; limits?: () => unknown; pollMs?: number; heartbeatMs?: number; /** How long a built answer is served as it is, in ms (default 2000; 0 with an injected clock, so tests see every change). */ cacheMs?: number } & SettingsOpts
 /** Runs `dobby do <command...>` (or, with `direct`, `dobby <verb> ...`) and resolves with its output. Injected in tests; real one spawns bin/dobby with an argument array (no shell). */
 type Exec = (args: string[], direct?: boolean) => Promise<{ ok: boolean; out: string }>
 
@@ -161,21 +174,22 @@ type Plan = { args: string[]; direct?: boolean; /** runs right away; this puts i
 const WORDS = (v: unknown) => (typeof v === "string" && v.trim() && v.length <= 2000 ? v.trim() : null)
 /** A project name is a file name: letters, digits, _ and -, with single dots between parts (example.com); never a slash or "..". */
 const PROJECT = /^\w[\w-]*(\.\w[\w-]*)*$/
-const VERBS = { merge: "merge", decline: "decline", retry: "retry", answer: "answer", hint: "hint", takeOver: "takeover", allowRound: "allowround" } as const
+const VERBS = { merge: "merge", decline: "decline", retry: "retry", answer: "answer", hint: "hint", takeOver: "takeover", allowRound: "allowround", budgetMore: "budgetmore", splitRest: "splitrest" } as const
 
 /** The names POST /api/action takes (plus "undo"). A test keeps this list, the switch below and the dashboard's key registry in step. */
-export const DASHBOARD_ACTIONS = ["pause", "resume", "pauseTeam", "queue", "reviewfix", "reviewaccept", "merge", "decline", "retry", "answer", "hint", "takeOver", "allowRound", "deploy", "add", "unqueue", "reorder", "goal", "makeTicket", "dismissIdea", "applyFinding", "dismissFinding", "ruleFromFinding", "configSet", "saveRole", "resetRole"] as const
+export const DASHBOARD_ACTIONS = ["pause", "resume", "pauseTeam", "queue", "reviewfix", "reviewaccept", "merge", "decline", "retry", "answer", "hint", "takeOver", "allowRound", "budgetMore", "splitRest", "unpark", "deploy", "mergeRevert", "confirm", "add", "edit", "unqueue", "done", "reorder", "goal", "makeTicket", "dismissIdea", "applyFinding", "dismissFinding", "ruleFromFinding", "configSet", "saveRole", "resetRole"] as const
 
 /** The allowlist: an action name and its arguments to the one `dobby` command it means, or an error. Nothing else is ever run. */
 export function actionArgs(db: DB, b: Record<string, unknown>, so: SettingsOpts = {}): Plan | { error: string; code?: number } {
   const ticket = (id: number) => db.prepare("SELECT id, project, title FROM tickets WHERE id=?").get(id) as { id: number; project: string; title: string } | undefined
   switch (b.action) {
     case "pause": case "resume": { // optional scope: all | a kind | project <name> | ticket <id>; pause may take "for 30m|2h|1d"
-      let kind = typeof b.kind === "string" ? b.kind : ""
+      let kind = typeof b.kind === "string" ? b.kind.replace(/^scout$/, "coach") : "" // scout: the old name of coach
       if (!kind && b.id !== undefined) kind = "ticket" // { action: "pause", id } = this ticket
       const extra: string[] = []
       if (kind === "project") { if (typeof b.project !== "string" || !PROJECT.test(b.project)) return { error: "project needs a name" }; extra.push("project", b.project) }
       else if (kind === "ticket") { const id = INT(b.ticket ?? b.id); if (!id) return { error: "ticket needs a number" }; extra.push("ticket", String(id)) }
+      else if (kind === "planning" && b.project !== undefined) { if (typeof b.project !== "string" || !PROJECT.test(b.project)) return { error: "project needs a name" }; extra.push("planning", "project", b.project) } // planning for one project
       else if (kind) { if (kind !== "all" && !(KINDS as readonly string[]).includes(kind)) return { error: `unknown pause kind: ${kind}` }; extra.push(kind) }
       if (b.action === "pause" && b.for !== undefined) { if (typeof b.for !== "string" || !/^\d{1,3}[mhd]$/.test(b.for)) return { error: "for must look like 30m, 2h or 1d" }; extra.push("for", b.for) }
       return { args: [b.action, ...extra] }
@@ -186,7 +200,7 @@ export function actionArgs(db: DB, b: Record<string, unknown>, so: SettingsOpts 
       if (!id) return { error: "queue needs a ticket number" }
       const st = (db.prepare("SELECT status FROM tickets WHERE id=?").get(id) as { status: string } | undefined)?.status
       if (!st) return { error: `no ticket #${id}`, code: 404 }
-      if (st !== "backlog" && st !== "failed") return { error: `ticket #${id} is ${st}; only backlog or failed tickets can be queued`, code: 409 }
+      if (st !== "backlog" && st !== "failed" && st !== "waiting") return { error: `ticket #${id} is ${st}; only backlog or failed tickets can be queued`, code: 409 }
       return { args: ["queue", String(id)] }
     }
     case "reviewfix": case "reviewaccept": {
@@ -194,7 +208,7 @@ export function actionArgs(db: DB, b: Record<string, unknown>, so: SettingsOpts 
       if (typeof b.repo !== "string" || !REPO.test(b.repo) || !pr) return { error: `${b.action} needs repo (owner/name) and pr` }
       return { args: [b.action, b.repo, String(pr)] }
     }
-    case "merge": case "decline": case "retry": case "answer": case "hint": case "takeOver": case "allowRound": {
+    case "merge": case "decline": case "retry": case "answer": case "hint": case "takeOver": case "allowRound": case "budgetMore": case "splitRest": {
       const id = INT(b.id), t = id ? ticket(id) : undefined
       if (!id) return { error: `${b.action} needs a ticket id` }
       if (!t) return { error: `no ticket #${id}`, code: 404 }
@@ -204,9 +218,42 @@ export function actionArgs(db: DB, b: Record<string, unknown>, so: SettingsOpts 
       if (b.action === "merge" || b.action === "decline" || b.action === "retry") return { args, direct: true, hold: { action: b.action, id, project: t.project, ref: `${t.project} #${id}`, title: t.title } }
       return { args, direct: true }
     }
+    case "unpark": { // the Parked fold's Bring back: nothing is destroyed, so no hold and no undo
+      const id = INT(b.id)
+      if (!id) return { error: "unpark needs a ticket id" }
+      if (!ticket(id)) return { error: `no ticket #${id}`, code: 404 }
+      return { args: ["unpark", String(id)], direct: true }
+    }
     case "deploy": { // the Deploy tap only: `dobby deploy` never passes "migrate", so a data-changing migration still waits for its own tap
       if (typeof b.project !== "string" || !PROJECT.test(b.project)) return { error: "deploy needs a project name" }
       return { args: ["deploy", b.project], direct: true, hold: { action: "deploy", id: null, project: b.project, ref: b.project, title: "" } }
+    }
+    case "mergeRevert": { // the Home row "Merge revert" (src/watch.ts): lands the revert PR, then deploys. Its own action, so "Retry deploy" never merges a revert.
+      if (typeof b.project !== "string" || !PROJECT.test(b.project)) return { error: "mergeRevert needs a project name" }
+      return { args: ["watchrevert", b.project], hold: { action: "mergeRevert", id: null, project: b.project, ref: b.project, title: "" } }
+    }
+    case "confirm": { // a newly joined project's goal and rules, confirmed: dobby confirm <project>
+      if (typeof b.project !== "string" || !PROJECT.test(b.project)) return { error: "confirm needs a project name" }
+      return { args: ["confirm", b.project], direct: true }
+    }
+    case "done": { // the work landed elsewhere: dobby done <id> [--pr <link|owner/repo#n>] (a given PR must be merged)
+      const id = INT(b.id)
+      if (!id) return { error: "done needs a ticket id" }
+      if (!ticket(id)) return { error: `no ticket #${id}`, code: 404 }
+      const pr = typeof b.pr === "string" ? b.pr.trim() : ""
+      if (pr && !/^(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|[\w.-]+\/[\w.-]+#\d+|#?\d+)$/.test(pr)) return { error: "pr must be a PR link, owner/repo#n or a number" }
+      return { args: ["done", String(id), ...(pr ? ["--pr", pr] : [])], direct: true }
+    }
+    case "edit": { // new title and/or done-when for a ticket that is not shipped: dobby edit <id> --title <t> --done-when <d>
+      const id = INT(b.id)
+      if (!id) return { error: "edit needs a ticket id" }
+      if (!ticket(id)) return { error: `no ticket #${id}`, code: 404 }
+      const f = (v: unknown, max: number) => v === undefined ? [] : typeof v === "string" && v.length <= max ? [v] : null
+      const title = f(b.title, 300), done = f(b.done_when, 2000)
+      if (!title || (title.length && !title[0].trim())) return { error: "the title needs 1 to 300 characters" }
+      if (!done) return { error: "done_when must be under 2000 characters" }
+      if (!title.length && !done.length) return { error: "edit needs a title or done_when" }
+      return { args: ["edit", String(id), ...(title.length ? ["--title", title[0]] : []), ...(done.length ? ["--done-when", done[0]] : [])], direct: true }
     }
     case "unqueue": case "reorder": {
       const id = INT(b.id)
@@ -287,6 +334,8 @@ function holds(o: Opts) {
     console.log(`dashboard: ${e.action} ${e.ref} ${r.ok ? "ran" : "failed"}`)
   }
   return {
+    /** Direct (not held) actions started in the last 2 minutes, by their command: the same one again answers "already on its way" instead of running twice. */
+    direct: new Map<string, number>(),
     hold(p: Plan & Required<Pick<Plan, "hold">>) {
       const same = [...all.values()].find((e) => (e.state === "held" || e.state === "running") && e.action === p.hold.action && e.ref === p.hold.ref)
       if (same) return same // a double tap must not run it twice
@@ -363,7 +412,7 @@ async function postBody(o: Opts, c: Ctx, json: (code: number, message: string) =
 
 /** POST /api/action. */
 async function postAction(db: DB, o: Opts, h: Holds, c: Ctx) {
-  const json = (code: number, message: string, extra: object = {}) => send(code, "application/json", JSON.stringify({ ok: code === 200, message, ...extra }))
+  const json = (code: number, message: string, extra: object = {}) => send(code, "application/json", redact(JSON.stringify({ ok: code === 200, message, ...extra }))) // the page now shows this line
   const body = await postBody(o, c, json)
   if (body instanceof Response) return body
   const req = body
@@ -375,24 +424,55 @@ async function postAction(db: DB, o: Opts, h: Holds, c: Ctx) {
   }
   const a = actionArgs(db, req, o)
   if ("error" in a) return json(a.code ?? 400, a.error)
+  const counted = ({ merge: "approve", decline: "decline", hint: "hint", takeOver: "take_over" } as Record<string, string>)[String(req.action)]
+  if (counted) noteEvent(o.mcp?.db, `dash:${counted}`) // a local count; usage stats send only the four action names with ranges
   if (a.hold) { const e = h.hold({ ...a, hold: a.hold }); return json(200, `${a.hold.action} ${a.hold.ref} in ${HOLD_MS / 1000} s. Undo stops it.`, { actionId: e.actionId, runsAt: e.runsAt }) }
-  const r = await (o.exec ?? execForeman)(a.args, a.direct)
+  const key = JSON.stringify(a.args)
+  // ponytail: a 2-minute window, not the command's lifetime: a hung command (up to 3 h for answer/applyfinding) must not block retries.
+  if (Date.now() - (h.direct.get(key) ?? 0) < 120_000) return json(409, "That is already on its way.")
+  h.direct.set(key, Date.now())
+  const r = await (o.exec ?? execForeman)(a.args, a.direct).finally(() => h.direct.delete(key))
   const msg = lastLine(r.out) || (r.ok ? "Done." : "That did not work.")
   if (r.ok && a.undo) return json(200, msg, { actionId: h.keep(a.undo) })
   return json(r.ok ? 200 : 500, msg)
 }
 
+/**
+ * Built answers kept in memory (#1637). The page asks again every few seconds and each build re-reads tables and blocks this process, so: a answer younger than `ttl`
+ * is served as it is; an older one is served at once and rebuilt right after the response (stale-while-revalidate); one older than MAX_STALE, or built before this
+ * connection changed the database itself, is rebuilt first. `ttl` 0 turns it all off.
+ */
+const MAX_STALE = 30_000
+function answers(db: DB, ttl: number) {
+  const m = new Map<string, { v: string; at: number; own: number; busy?: boolean }>()
+  const own = () => { try { return (db.prepare("SELECT total_changes() n").get() as { n: number }).n } catch { return 0 } }
+  const store = (k: string, f: () => string) => { const v = f(); if (v && ttl) { if (m.size > 200) m.clear(); m.set(k, { v, at: Date.now(), own: own() }) } return v }
+  return {
+    get(k: string, f: () => string): string {
+      const e = m.get(k)
+      if (!ttl || !e || e.own !== own() || Date.now() - e.at > MAX_STALE) return store(k, f)
+      if (Date.now() - e.at > ttl && !e.busy) { e.busy = true; setImmediate(() => { try { store(k, f) } catch { e.busy = false } }) }
+      return e.v
+    },
+    /** Build now and keep it: the live feed's own read. */
+    fresh: store,
+    /** After an action: the next ask builds again. */
+    bust: () => m.clear(),
+  }
+}
+type Answers = ReturnType<typeof answers>
+
 /** One poller shared by every /api/events client: the snapshot is read every pollMs and pushed only when it changed (ignoring its clock), and each new run, review or merge is pushed once as its own event. It runs only while someone listens. */
-function feed(db: DB, o: Opts, h: Holds) {
+function feed(db: DB, o: Opts, h: Holds, cache: Answers) {
   const subs = new Set<(event: string, json: string) => void>()
   const seen = new Set<string>()
   let timer: NodeJS.Timeout | undefined, key = "", json = ""
   const now = () => (o.now ?? Date.now)()
   const read = () => {
-    const s = { ...snapshot(db, now(), 7, o.limits?.(), o.diff), held: h.list(), projects: Object.keys((o.projects ?? loadProjects)()) }
+    const s = { ...snapshot(db, now(), 7, o.limits?.(), o.diff), held: h.list(), ...projectFields((o.projects ?? loadProjects)()) }
     const k = JSON.stringify({ ...s, at: 0 })
     if (k === key) return false
-    key = k; json = redact(JSON.stringify(s))
+    key = k; json = cache.fresh("snapshot:7", () => redact(JSON.stringify(s)))
     return true
   }
   const tick = () => {
@@ -410,9 +490,11 @@ function feed(db: DB, o: Opts, h: Holds) {
 export function app(db: DB, o: Opts) {
   const loopback = LOOPBACK.has(o.host) && !o.tunnel // behind a tunnel, a loopback peer can be anyone on the internet
   const dist = o.dist ?? defaultDist()
-  o = { diff: diffReader(), diffText: diffTextReader(), ...o }
+  o = { diff: diffReader(), diffText: diffTextReader(), outside: outsideReader(), ...o }
   const hold = holds(o)
-  const listen = feed(db, o, hold)
+  const cache = answers(db, o.cacheMs ?? (o.now ? 0 : 2000))
+  const listen = feed(db, o, hold, cache)
+  let noted = 0 // /api/session is asked every 30 s per tab: the usage note is one database write, so at most one a minute
   const h = new Hono<Env>()
   h.onError((e) => send(500, "text/plain", `dashboard error: ${e.message}`))
   // Every response carries these, errors and redirects included.
@@ -444,8 +526,9 @@ export function app(db: DB, o: Opts) {
     await next()
   })
   if (o.mcp) { const m = o.mcp; mountMcp(h, "/mcp", { middleware: mcpGuards(o), server: () => (noteUse(m.db, "mcp_http"), createDobbyServer(m.db, m.deps ?? real)) }) }
-  h.post("/api/action", (c) => postAction(db, o, hold, c))
-  h.get("/api/session", (c) => (noteUse(o.mcp?.db, "dashboard"), send(200, "application/json", JSON.stringify({ canAct: authed(c, o.token), ...(o.setup ? { setup: true } : {}) }))))
+  h.post("/api/action", async (c) => { try { return await postAction(db, o, hold, c) } finally { cache.bust() } })
+  h.get("/api/seen", (c) => { const p = c.req.query("page"); if (p && (PAGES as readonly string[]).includes(p)) noteUse(o.mcp?.db, `page:${p}`); return c.body(null, 204) }) // which page was opened: a local note; leaves the machine only as a name in the opt-in usage stats
+  h.get("/api/session", (c) => ((Date.now() - noted > 60_000 && (noted = Date.now(), noteUse(o.mcp?.db, "dashboard"))), send(200, "application/json", JSON.stringify({ canAct: authed(c, o.token), ...(o.setup ? { setup: true } : {}) }))))
   if (o.setup) { // `dobby init --ui` only: the browser face of setup
     const setup = createSetup(o.setup, (st) => listen.emit("setup", redact(JSON.stringify(st))))
     h.get("/api/setup/state", () => send(200, "application/json", redact(JSON.stringify(setup.state()))))
@@ -457,7 +540,10 @@ export function app(db: DB, o: Opts) {
       return send(r.code, "application/json", redact(JSON.stringify(r.body)))
     })
   }
-  h.get("/api/snapshot", (c) => send(200, "application/json", redact(JSON.stringify({ ...snapshot(db, (o.now ?? Date.now)(), c.req.query("days") === "30" ? 30 : 7, o.limits?.(), o.diff), held: hold.list(), projects: Object.keys((o.projects ?? loadProjects)()) }))))
+  h.get("/api/snapshot", (c) => {
+    const days = c.req.query("days") === "30" ? 30 : 7
+    return send(200, "application/json", cache.get(`snapshot:${days}`, () => redact(JSON.stringify({ ...snapshot(db, (o.now ?? Date.now)(), days, o.limits?.(), o.diff), held: hold.list(), ...projectFields((o.projects ?? loadProjects)()) }))))
+  })
   // Server-sent events: a `snapshot` event on connect and whenever it changes, a `heartbeat` every heartbeatMs.
   h.get("/api/events", (c) => streamSSE(c, async (stream) => {
     const off = listen((event, data) => { stream.writeSSE({ event, data }).catch(() => {}) })
@@ -471,18 +557,32 @@ export function app(db: DB, o: Opts) {
   h.get("/api/activity", (c) => {
     const n = (v: string | undefined) => (v === undefined ? undefined : /^\d{1,15}$/.test(v) ? Number(v) : NaN)
     const now = (o.now ?? Date.now)(), kind = (c.req.query("kind") ?? "all") as ActivityKind
-    const since = n(c.req.query("since")) ?? now - 12 * 3_600_000, before = n(c.req.query("before"))
+    // days=7: the same 7 calendar days as every other "week" (windowStart), not a rolling 168 hours
+    const days = n(c.req.query("days"))
+    const since = days !== undefined && !Number.isNaN(days) && days >= 1 ? windowStart(Math.min(days, 31), now) : n(c.req.query("since")) ?? now - 12 * 3_600_000, before = n(c.req.query("before"))
     if (Number.isNaN(since) || Number.isNaN(before) || !(ACTIVITY_KINDS as readonly string[]).includes(kind)) return send(400, "text/plain", "since and before are milliseconds; kind is all, merges, reviews or problems")
     const from = Math.max(since, now - 31 * 86_400_000) // a month back at most
-    const page = activityPage(db, { now, since: from, before, kind })
+    const projects = (c.req.query("p") ?? "").split(",").filter(Boolean)
+    const page = activityPage(db, { now, since: from, before, kind, projects })
     const summary = before === undefined ? morningSummary(db, { now, since: from, projects: loadProjects(), limits: o.limits?.() as never }) : null
     return send(200, "application/json", redact(JSON.stringify({ ...page, summary })))
   })
-  h.get("/api/spend", () => send(200, "application/json", redact(JSON.stringify(spendPage(db, (o.now ?? Date.now)(), o.limits?.() as never, config().billing)))))
-  h.get("/api/reviews", (c) => send(200, "application/json", redact(JSON.stringify(reviewsPage(db, (o.now ?? Date.now)(), o.diff)))))
+  // The palette's search over every ticket, shipped and declined too (UAT 3 Nov): titles only, newest first.
+  h.get("/api/tickets", () => send(200, "application/json", redact(JSON.stringify(
+    (db.prepare("SELECT id, project, title, status FROM tickets WHERE dup_of IS NULL ORDER BY id DESC LIMIT 3000").all() as { id: number; project: string; title: string; status: string }[])
+      .map((t) => ({ id: t.id, ref: `${t.project} #${t.id}`, title: t.title.replace(/\s+/g, " ").trim(), status: t.status }))))))
+  h.get("/api/watch", () => send(200, "application/json", redact(JSON.stringify(watchHistory(db, (o.now ?? Date.now)())))))
+  h.get("/api/spend", () => send(200, "application/json", cache.get("spend", () => redact(JSON.stringify(spendPage(db, (o.now ?? Date.now)(), o.limits?.() as never, config().billing))))))
+  // `limit` rows a page (20 by default), `before` = the `at` of the last row shown: the next older page.
+  h.get("/api/reviews", (c) => {
+    const limit = /^\d{1,3}$/.test(c.req.query("limit") ?? "") ? Number(c.req.query("limit")) : undefined, before = c.req.query("before")
+    if (before !== undefined && !/^[\w:.+-]{1,40}$/.test(before)) return send(400, "text/plain", "before is the at of the last review shown")
+    return send(200, "application/json", cache.get(`reviews:${limit}:${before}`, () => redact(JSON.stringify(reviewsPage(db, (o.now ?? Date.now)(), o.diff, { limit, before })))))
+  })
   h.get("/api/ticket/:id{[0-9]{1,9}}", (c) => {
-    const t = ticketDetail(db, Number(c.req.param("id")), (o.now ?? Date.now)(), o.diffText)
-    return t ? send(200, "application/json", redact(JSON.stringify(t))) : send(404, "text/plain", "no such ticket")
+    const id = Number(c.req.param("id"))
+    const body = cache.get(`ticket:${id}`, () => { const t = ticketDetail(db, id, (o.now ?? Date.now)(), o.diffText, o.outside); return t ? redact(JSON.stringify(t)) : "" })
+    return body ? send(200, "application/json", body) : send(404, "text/plain", "no such ticket")
   })
   // Settings, Team and First run. The slow reads (they run commands) are kept for a short while.
   const memo = <T,>(ms: number, f: () => Promise<T>) => { let at = 0, v: Promise<T> | undefined; return () => { if (!v || Date.now() - at > ms) { at = Date.now(); v = f(); v.catch(() => { v = undefined }) } return v } }
@@ -491,7 +591,7 @@ export function app(db: DB, o: Opts) {
   const providers = memo(30_000, () => (o.providers ?? providersView)())
   const json = (v: unknown) => send(200, "application/json", redact(JSON.stringify(v)))
   h.get("/api/config", () => json(configView({ file: o.configFile, repo: o.repoConfig, now: (o.now ?? Date.now)() })))
-  h.get("/api/team", () => json(teamView(db, { projects: projectsOf, rolesDir: o.rolesDir, overrideDir: o.overrideDir, now: (o.now ?? Date.now)() })))
+  h.get("/api/team", () => send(200, "application/json", cache.get("team", () => redact(JSON.stringify(teamView(db, { projects: projectsOf, rolesDir: o.rolesDir, overrideDir: o.overrideDir, now: (o.now ?? Date.now)(), limits: o.limits?.() as never, billing: config().billing }))))))
   h.get("/api/role/:name{[a-z][a-z0-9-]{0,40}}", (c) => { try { return json({ name: c.req.param("name"), text: roleText(c.req.param("name"), o.rolesDir ?? ROLES_DIR, o.overrideDir) }) } catch (e) { return send(404, "text/plain", (e as Error).message) } })
   h.get("/api/stats/show", async () => json({ text: await statsShow(db) }))
   h.get("/api/health", async () => json(await health()))
@@ -523,7 +623,7 @@ function cachedLimits(db: DB) {
   return () => {
     if (Date.now() - at > 60_000) {
       at = Date.now()
-      try { v = limitsNow(db, readUsage()) } catch { v = null } // readUsage gets no db: this one is read-only
+      try { v = limitsLive(db) } catch { v = null } // account source: the stored readings; plugin: readUsage gets no db, this one is read-only
     }
     return v
   }

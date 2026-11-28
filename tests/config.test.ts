@@ -8,7 +8,7 @@ import Database from "better-sqlite3"
 const dir = mkdtempSync(`${tmpdir()}/foreman-config-`)
 process.env.DOBBY_DIR ??= dir
 process.env.DOBBY_SECRETS ??= `${dir}/secrets.env`
-const { defaults, loadConfig, warnOnce, mergeFlags, quietAt, tzOffset, zoned, zonedDay, configDir, dataDir } = await import("../src/config.ts")
+const { CHAT_LEGACY, defaults, loadConfig, warnOnce, mergeFlags, quietAt, tzOffset, zoned, zonedDay, configDir, dataDir } = await import("../src/config.ts")
 const { DEFAULT_RULES } = await import("../src/policy.ts")
 const { LAYOUT } = await import("../src/discord.ts")
 const { silentAt } = await import("../src/notify.ts")
@@ -101,6 +101,18 @@ test("migrate: writes once from today's setup, key names only, never overwrites;
   assert.equal(readFileSync(path, "utf8"), text)
   const back = loadConfig({ repo: `${dir}/none.json`, private: path })
   assert.deepEqual(back.warnings, [])
+  assert.deepEqual([c.pacing.weekCap, c.pacing.nearResetMax, c.pacing.unconfirmed, c.pacing.fivePerBuild, c.ticketBudget.usdPerWeekPoint], [95, 100, "fallback", 0, 26], "a migrated setup keeps the pacing it ran with")
+})
+
+test("migrate on an existing config: adds only the pre-#2214 pacing values it lacks, keeps every value it has", () => {
+  const path = `${dir}/cfg-old/config.json`
+  mkdirSync(`${dir}/cfg-old`)
+  writeFileSync(path, JSON.stringify({ github: { owner: "me" }, pacing: { weekCap: 80, plan: "max5x" } }))
+  assert.match(migrate({ path, dryRun: true }), /^would keep today's behaviour in .*: (chat\.\w+, )+pacing\.nearResetMax 100, pacing\.unconfirmed fallback, pacing\.fivePerBuild 0$/)
+  assert.match(migrate({ path }), /^kept today's behaviour in /)
+  const c = JSON.parse(readFileSync(path, "utf8"))
+  assert.deepEqual(c, { github: { owner: "me" }, chat: { ...CHAT_LEGACY }, pacing: { weekCap: 80, plan: "max5x", nearResetMax: 100, unconfirmed: "fallback", fivePerBuild: 0 } }, "the user's plan is kept, so no fixed $ per % is pinned")
+  assert.match(migrate({ path }), /already exists; left as it is/)
 })
 
 test("mergeFlags: squash and delete the branch by default; the owner can change both", () => {
@@ -119,7 +131,7 @@ test("a bad value drops only its own key, and the warning names the key, the val
   assert.equal(l.config.safety.preset, "balanced")
   assert.equal(l.config.eveningPostHour, 5)
   assert.deepEqual(l.warnings, [`${priv}: safety.preset: got "yolo"; allowed: strict, balanced, autonomous`])
-  assert.deepEqual(load({ scout: { enabled: "yes" }, timezone: "Mars/Base" }).warnings, [`${priv}: timezone: got "Mars/Base"; allowed: IANA time zone like Asia/Kolkata`, `${priv}: scout.enabled: got "yes"; allowed: true or false`])
+  assert.deepEqual(load({ scout: { enabled: "yes" }, timezone: "Mars/Base" }).warnings, [`${priv}: timezone: got "Mars/Base"; allowed: IANA time zone like Asia/Kolkata`, `${priv}: coach.enabled: got "yes"; allowed: true or false`])
   assert.deepEqual(load({ quietHour: { start: 1 }, quietHours: { strt: 1 } }).warnings, [`${priv}: unknown key quietHour (ignored); did you mean quietHours?`, `${priv}: unknown key quietHours.strt (ignored); did you mean quietHours.start?`])
   assert.deepEqual(load({ zzzzzz: 1 }).warnings, [`${priv}: unknown key zzzzzz (ignored)`])
   writeFileSync(priv, "{ not json")

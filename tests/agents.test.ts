@@ -309,15 +309,18 @@ test("ACP: a full turn; permissions answered by policy (deny by default); capabi
 
 test("ACP: an unknown message ends the run and kills the agent; a silent agent is killed at the timeout", async () => {
   const agent = bin("acp-agent2", ACP)
-  for (const [mode, ms, want] of [["unknown", 10_000, /^protocol: unknown notification$/], ["hang", 300, /ACP setup: initialize got no answer/], ["early", 10_000, /update before session\/new/],
-    ["big", 10_000, /answer too large/], ["noreject", 10_000, /without a reject option/]] as const) {
+  // The setup and overall timers start at spawn, so a short bound races node's own startup (the agent is killed before it writes its
+  // pid file). Use the 30 s production setup default and an overall bound above it: both are only reached by a truly hung agent.
+  // The hang case therefore takes ~30 s; every other case ends on the agent's own message, long before any timer.
+  for (const [mode, want] of [["unknown", /^protocol: unknown notification$/], ["hang", /ACP setup: initialize got no answer/], ["early", /update before session\/new/],
+    ["big", /answer too large/], ["noreject", /without a reject option/]] as const) {
     const log = `${dir}/acp-${mode}.pid`
-    const r = await A.acpRun(agent, [], { cwd: dir, env: { ...process.env, FAKE_MODE: mode, FAKE_LOG: log }, prompt: "hi", timeoutMs: 10_000, requestMs: ms, permit: () => true })
+    const r = await A.acpRun(agent, [], { cwd: dir, env: { ...process.env, FAKE_MODE: mode, FAKE_LOG: log }, prompt: "hi", timeoutMs: 120_000, requestMs: 30_000, permit: () => true })
     assert.equal(r.ok, false)
     assert.match(r.reason!, want)
     assert.ok(!r.timedOut, `${mode}: not a stall`)
     const pid = Number(readFileSync(log, "utf8"))
-    for (let i = 0; i < 20 && alive(pid); i++) await L.sleep(50)
+    for (let i = 0; i < 100 && alive(pid); i++) await L.sleep(50)
     assert.equal(alive(pid), false, `${mode}: agent killed`)
   }
 })

@@ -21,9 +21,9 @@ const stub = (calls: Call[]) => (async (url: string, init?: RequestInit) => {
 
 test("routing: channel and voice per event", () => {
   const t = (step: any) => route({ kind: "ticket", project: "tally", ticket: 7, title: "Fix the footer (apps/web/x.tsx)", step })
-  assert.deepEqual(t("picked"), { channel: "tally-tickets", as: "Engineering Manager · tally", thread: 7, threadName: "Fix the footer · #7" })
+  assert.deepEqual(t("picked"), { channel: "tally-tickets", as: "Engineering Manager · tally", thread: 7, threadName: "Fix the footer" }) // words, no ticket number
   assert.deepEqual(t("merged"), { channel: "tally-releases", as: "Engineer · tally" }) // the -shipped feed, not the thread
-  assert.equal(route({ kind: "ticket", project: "shopfront", ticket: 8, title: "Fix review findings on ownerdev/shopfront#32", step: "building" }).threadName, "Fix review findings on #32 · #8")
+  assert.equal(route({ kind: "ticket", project: "shopfront", ticket: 8, title: "Fix review findings on ownerdev/shopfront#32", step: "building" }).threadName, "Fix review findings on #32")
   assert.deepEqual([t("building").as, t("verify").as, t("check").as, t("merged").as, t("failed").as], ["Engineer · tally", "Engineer · tally", "Tester · tally", "Engineer · tally", "Engineer · tally"])
   assert.equal(route({ kind: "ticket", project: "orbit", ticket: 1, title: "x", step: "building" }).channel, "system-status") // no channels of its own
   assert.deepEqual(route({ kind: "lead", project: "shopfront" }), { channel: "shopfront-tickets", as: "Engineering Manager · shopfront" })
@@ -60,6 +60,14 @@ test("notify: outbox only until Discord is set up, Discord webhooks once it is",
   assert.equal(calls[0].body.content, "<@owner1> Needs you · tally #7")
   assert.deepEqual(calls[0].body.allowed_mentions.users, ["owner1"])
   assert.deepEqual(calls[0].body.components[0].components.map((b: any) => [b.custom_id, b.style]), [["approve 7", 3], ["decline 7", 4]])
+
+  // a failure card: the row-0 buttons stay in the first row; "Fix N" buttons (row 1) get their own row, and a row never holds more than 5
+  calls.length = 0
+  const fix = Array.from({ length: 7 }, (_, i) => ({ text: `🛠 Fix ${i + 1}`, data: `reviewfixone ${i + 10} ${i + 1}`, row: 1 }))
+  await notify("🔴 Review failed", stub(calls), [{ text: "🛠 Fix it", data: "reviewfix a/b 7" }, { text: "✅ Accept anyway", data: "reviewaccept a/b 7" }, { text: "🔗 Open PR", data: "", url: "https://github.com/a/b/pull/7" }, ...fix], { kind: "review" }, asIs)
+  assert.deepEqual(calls[0].body.components.map((r: any) => r.components.map((b: any) => b.label)), [["🛠 Fix it", "✅ Accept anyway", "🔗 Open PR"], ["🛠 Fix 1", "🛠 Fix 2", "🛠 Fix 3", "🛠 Fix 4", "🛠 Fix 5"], ["🛠 Fix 6", "🛠 Fix 7"]])
+  const { plainAck } = await import("../src/discord.ts")
+  assert.equal(plainAck(undefined, "reviewfixone 10 3"), "Fixing comment 3…")
 
   // a ticket's first post starts its thread; the next one goes into it, and nobody is pinged in project channels
   calls.length = 0

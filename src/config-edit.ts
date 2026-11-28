@@ -9,6 +9,7 @@ import { dirname } from "node:path"
 import { z } from "zod"
 import { defaults, describeIssue, didYouMean, loadConfig, privateConfigPath, privatePath, repoPath, Schema, type Config } from "./config.ts"
 import { readSecrets, secretsFile } from "./notify.ts"
+import { APP_DEFAULTS } from "./app-defaults.ts"
 import { EVERY_MERGE } from "./presets.ts"
 import { DEFAULTS as REVIEW } from "./reviewer/settings.ts"
 
@@ -79,13 +80,13 @@ export function resolve(key: string): { schema: z.ZodTypeAny } | { error: string
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
 const clone = <T>(x: T): T => (x === undefined ? x : (JSON.parse(JSON.stringify(x)) as T))
 export const valueAt = (x: unknown, path: string[]): unknown => path.reduce<unknown>((v, k) => (isObj(v) ? v[k] : undefined), x)
-function setAt(o: Record<string, unknown>, path: string[], v: unknown) {
+export function setAt(o: Record<string, unknown>, path: string[], v: unknown) {
   let cur = o
   for (const k of path.slice(0, -1)) cur = isObj(cur[k]) ? (cur[k] as Record<string, unknown>) : (cur[k] = {})
   cur[path[path.length - 1]] = v
 }
 /** Remove the key, and any group it leaves empty. */
-function unsetAt(o: Record<string, unknown>, path: string[]) {
+export function unsetAt(o: Record<string, unknown>, path: string[]) {
   const chain: Record<string, unknown>[] = [o]
   for (const k of path.slice(0, -1)) { const n = chain.at(-1)![k]; if (!isObj(n)) return; chain.push(n) }
   delete chain.at(-1)![path.at(-1)!]
@@ -115,7 +116,7 @@ export function readPrivate(file: string): Record<string, unknown> {
 }
 
 /** Write next to the file, then rename over it: a reader never sees half a file. Keeps the file's own indent, trailing newline and permissions. */
-function writeAtomic(file: string, obj: Record<string, unknown>) {
+export function writeAtomic(file: string, obj: Record<string, unknown>) {
   const old = existsSync(file) ? readFileSync(file, "utf8") : ""
   const indent = old.match(/^([ \t]+)"/m)?.[1] ?? "  "
   const tail = !old || old.endsWith("\n") ? "\n" : ""
@@ -126,7 +127,7 @@ function writeAtomic(file: string, obj: Record<string, unknown>) {
 }
 
 /** What an agent over MCP may change. Anything that loosens safety, moves a path or adds a model provider is the owner's own change (dashboard or terminal). */
-const AGENT_OK = /^(pacing\.|reviewCap$|scout\.|quietHours\.|eveningPostHour$|retryLimit$|costComment$|timezone$|timezoneLabel$)/
+const AGENT_OK = /^(pacing\.|reviewCap$|coach\.|quietHours\.|eveningPostHour$|retryLimit$|costComment$|timezone$|timezoneLabel$)/
 
 export type SetArgs = { key: string; value?: unknown; unset?: boolean }
 export type SetPlan = { file: string; key: string; path: string[]; priv: Record<string, unknown>; before: unknown; unset: boolean; value?: unknown }
@@ -134,12 +135,12 @@ export type SetPlan = { file: string; key: string; path: string[]; priv: Record<
 export function prepareSet(a: SetArgs, o: { file?: string; agent?: boolean } = {}): SetPlan {
   const file = o.file ?? (process.env.NODE_TEST_CONTEXT && !process.env.DOBBY_CONFIG ? "" : privatePath())
   if (!file) throw new ConfigError("Under tests a config file has to be named (DOBBY_CONFIG); the owner's real one is never written.")
-  const key = (a.key ?? "").trim()
+  const key = (a.key ?? "").trim().replace(/^scout\./, "coach.") // scout.* is the old name of coach.*
   if (!key) throw new ConfigError("This needs a setting, like pacing.weekCap. `dobby config show` lists them.")
   const r = resolve(key)
   if ("error" in r) throw new ConfigError(r.error)
-  if (o.agent && !AGENT_OK.test(key)) throw new ConfigError(`${key} is for the owner to change, from the dashboard or \`dobby config set\`. An agent over MCP may change pacing, scout, quiet hours and similar settings only.`)
-  const path = key.split("."), priv = readPrivate(file), before = valueAt(priv, path)
+  if (o.agent && !AGENT_OK.test(key)) throw new ConfigError(`${key} is for the owner to change, from the dashboard or \`dobby config set\`. An agent over MCP may change pacing, coach, quiet hours and similar settings only.`)
+  const path = key.split("."), priv = readPrivate(file), before = valueAt(priv, path) ?? (path[0] === "coach" ? valueAt(priv, ["scout", ...path.slice(1)]) : undefined)
   if (a.unset) return { file, key, path, priv, before, unset: true }
   if (a.value === undefined) throw new ConfigError(`This needs a value: dobby config set ${key} <value>.`)
   const value = parseValue(a.value, r.schema)
@@ -163,6 +164,7 @@ export function configSetText(a: SetArgs, o: { file?: string; agent?: boolean } 
   if (p.unset) {
     if (p.before === undefined) return `${p.key} is not set in ${p.file}; nothing to remove.`
     unsetAt(p.priv, p.path)
+    if (p.path[0] === "coach") unsetAt(p.priv, ["scout", ...p.path.slice(1)]) // the old alias would bring the value back
     writeAtomic(p.file, p.priv)
     return `${p.key} back to its default (was ${JSON.stringify(p.before)}), saved to ${p.file}`
   }
@@ -175,10 +177,18 @@ export function configSetText(a: SetArgs, o: { file?: string; agent?: boolean } 
 
 /** What the code uses when a setting is absent, for the settings whose default is not in defaults() (config.ts says "default N" in their comments). */
 export const EFFECTIVE_DEFAULTS: Record<string, unknown> = {
-  "pacing.weekCap": 95, "pacing.fallbackBuildsPerDay": 3, "scout.enabled": true, "scout.hour": 23, "lead.onboardPromote": "ask",
-  "github.mergeMethod": "squash", "github.deleteBranch": true, "github.mirrorPublic": false, "board.issues": true,
-  deployOnFailure: "notify", deployFrom: "checkout", mergeChecks: "required", costComment: true,
-  "billing.mode": "plan", "billing.dailyUsd": 20, "ticketBudget.usdPerWeekPoint": 26, "providers.enabled": false, "stats.crashes": false, "stats.usage": false, "stats.endpoint": "https://dobby-stats.nimitharia1.workers.dev", "review.provider": "local",
+  "mcp.apps": false, "mcp.maxToolInputElements": 200, "merge.conflictRounds": 3, "pacing.weekCap": 50, "pacing.nearResetMax": 90, "pacing.weekPerBuild": 0.5, "pacing.unconfirmed": "stop", "pacing.idleUntilQueued": true, "pacing.plan": "pro", "pacing.fallbackBuildsPerDay": 3, "coach.enabled": true, "coach.hour": 23, "coach.skills": false, "coach.skillsDay": 0, "coach.skillsHour": 3, "coach.minRepeats": 3, "coach.windowDays": 7, "coach.retroStatus": "backlog", "coach.merge": "ask", "coach.skillSources": [], selfProject: "dobby", "lessons.enabled": false, "lessons.minRepeats": 3, "lessons.windowDays": 30, "lead.onboardPromote": "ask",
+  "merge.rebase": true, "merge.retries": 3, "merge.verifyMainAfter": true, "merge.reviewNewHead": true, "github.mergeMethod": "squash", "github.deleteBranch": true, "github.mirrorPublic": false, "board.issues": true,
+  deployOnFailure: "notify", deployFrom: "checkout", mergeChecks: "required", costComment: true, backgroundJobs: true, doneWhenRequired: "draft", doneWhenModel: "haiku", tooVagueAction: "needs-you", proofOnPr: true, proofInNotification: true, featureMapToTester: 20, checkOutputMax: 4000,
+  "billing.mode": "plan", "billing.dailyUsd": 20, "providers.enabled": false, "stats.crashes": false, "stats.usage": false, "stats.endpoint": "https://dobby-stats.nimitharia1.workers.dev", "review.provider": "local",
+  "pacing.stale": "estimate", "pacing.staleMarginPct": 25, "pacing.staleMaxHours": 168, "pacing.limitCooldown": true, "pacing.fallbackWindowHours": 5, "pacing.fallbackWorkers": 1, "pacing.fallbackFailCooldownMin": 30,
+  "discord.selfHeal": true, "discord.editRetries": 5, "discord.timeoutSec": 15, "discord.postRetries": 3, "discord.routes.fixRounds": "thread", "discord.routes.usage": "daily", "runErrors.repeat": 5, "runErrors.cooldownMin": 360, blockedTitles: true, blockedRouting: true,
+  appStart: APP_DEFAULTS.start, appUrl: APP_DEFAULTS.url, appWaitSeconds: APP_DEFAULTS.waitSeconds, flowsDir: APP_DEFAULTS.flowsDir, flowTimeoutSeconds: APP_DEFAULTS.flowTimeoutSeconds, flowsOnlyTouched: APP_DEFAULTS.onlyTouched,
+  qaPath: APP_DEFAULTS.qaPath, externalCheckReport: APP_DEFAULTS.externalReport, externalCheckTimeoutSeconds: APP_DEFAULTS.externalSeconds, askBuilderForFlow: APP_DEFAULTS.askBuilder, sendScreenshotToBuilder: APP_DEFAULTS.sendShot,
+  "check.skipWhen": "off", "eval.n": 20, "eval.models": [], "evalReview.cases": 20, "evalReview.controls": 10, "evalReview.runs": 2, "evalReview.testPercent": 50, "evalReview.slack": 3, "verifyBoard.enabled": false, "verifyBoard.days": 30, "usageReport.days": 7, "usageReport.overspendFactor": 2, "usageReport.maxRounds": 4, "usageReport.shortRunTurns": 5, "usageReport.limit": 10, "usageReport.review.enabled": false, "usageReport.review.day": 1, "usageReport.review.hour": 9, "usageReport.review.capUsd": 1,"inbox.staleDays": 14, "triage.needsPerson": "observe", "api.creditRenewDay": 1, "api.lastDays": 5, "api.monthlyCredit": 100, "api.claudeKinds": [], "api.reviewDepth": "all",
+  "watch.settleSeconds": 120, "watch.errorRise": 3, "watch.minErrors": 5, "watch.look": false, "watch.onCall": false, "watch.spikeFactor": 3, "watch.spikeMin": 10,
+  "dashboard.hideTestProjects": true, "dashboard.hidePausedProjects": true, "dashboard.defaultSort": "needs", "dashboard.testProjects": [],
+  "build.jevModel": "off", "build.autoModels": ["sonnet", "opus"], "build.jevModelFloor": 0.8, "build.autoFallback": "sonnet",
 }
 
 type Row = { type: string; note: string }
@@ -201,8 +211,9 @@ export function docRows(file = `${ROOT}docs/manual/config.md`): { rows: Map<stri
 }
 
 const SECTIONS: [RegExp, string][] = [
-  [/^safety\.(deploy)$/, "deploys"], [/^(deployFrom|deployOnFailure)$/, "deploys"],
-  [/^safety\.everyMerge$/, "plan"], [/^(pacing|reviewCap|billing|scout|lead)(\.|$)/, "plan"],
+  [/^safety\.(deploy)$/, "deploys"], [/^(deployFrom|deployOnFailure)$/, "deploys"], [/^watch\./, "deploys"],
+  [/^safety\.everyMerge$/, "plan"], [/^(pacing|reviewCap|billing|coach|lead)(\.|$)/, "plan"],
+  [/^build\.(jevModel|autoModels|jevModelFloor|autoFallback)$/, "plan"],
   [/^(safety|clientNames|clientProjects|frontDeskDenyMcp|mergeChecks)(\.|$)/, "safety"],
   [/^(review)(\.|$)/, "review"], [/^github\.(mergeMethod|deleteBranch)$/, "review"],
   [/^(timezone|timezoneLabel|quietHours|eveningPostHour|discord)(\.|$)/, "notifications"],
@@ -233,12 +244,13 @@ export function configView(o: { file?: string; repo?: string; now?: number; secr
   const keys = leaves().map(({ key, schema }): ConfigKey => {
     const path = key.split("."), k = kindOf(schema)
     const dflt = key === "safety.everyMerge" ? EVERY_MERGE[loaded.config.safety.preset] : (valueAt(base, path) ?? EFFECTIVE_DEFAULTS[key] ?? null)
-    const value = valueAt(eff, path) ?? dflt
+    const shown = (v: unknown) => key === "appEnv" && v && typeof v === "object" ? Object.fromEntries(Object.keys(v).map((n) => [n, "set"])) : v // appEnv values may be secrets: only the names leave
+    const value = shown(valueAt(eff, path) ?? dflt)
     const source = valueAt(pr, path) !== undefined ? "config file" : valueAt(rp, path) !== undefined ? "project file" : "default"
     const row = rows.get(key)
     return {
-      key, section: sectionOf(key), ...k, type: row?.type ?? k.kind, desc: (row?.note || sentenceFor(intro.get(path[0]), key)).replace(/`/g, "").replace(/^[A-Za-z][\w.]*: /, "").replace(/^[a-z]/, (c) => c.toUpperCase()),
-      default: dflt, value, source, changed: JSON.stringify(value) !== JSON.stringify(dflt),
+      key, section: sectionOf(key), ...k, type: row?.type ?? k.kind, desc: (row?.note || sentenceFor(intro.get(path[0]), key)).replace(/`/g, "").replace(/^(?![A-Z][a-z]+: )[A-Za-z][\w.]*: /, "").replace(/^[a-z]/, (c) => c.toUpperCase()),
+      default: dflt, value, source, changed: source !== "default" && JSON.stringify(value) !== JSON.stringify(dflt), // a value nobody set is not a change
     }
   })
   const secrets = o.secrets ?? readSecrets(), env = o.env ?? process.env

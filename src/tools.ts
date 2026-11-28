@@ -10,7 +10,7 @@ import { jevKey } from "./jev.ts"
 
 export const TOOLS = ["graphify", "rtk", "caveman", "ponytail", "jev"] as const
 export type Tool = (typeof TOOLS)[number]
-export const GRAPHIFY_PIN = "0.9.75"
+export const GRAPHIFY_PIN = "0.9.112" // 0.9.112 adds .graphifyrc query_budget and query_depth, `graphify query --depth` and source-first answers
 /** Install commands (printed, run only on a yes) and one line on each tool. caveman/ponytail are text only: nothing to install. */
 export const INFO: Record<Tool, { what: string; install?: string[] }> = {
   graphify: { what: "code graph; agents query it before reading files (Apache-2.0)", install: [`uv tool install graphifyy==${GRAPHIFY_PIN}`] },
@@ -45,14 +45,15 @@ export const detect: Detect = (t) => {
 }
 
 /** The rules text for every agent: core, then each tool's part that is on and found, then the user's own rules file. */
-export function agentRules(c: Pick<Config, "tools" | "safety" | "paths"> = config(), found: Detect = detect): string {
+export function agentRules(c: Pick<Config, "tools" | "safety" | "paths" | "graphifyQueryBudget"> = config(), found: Detect = detect): string {
   const on = (t: Tool) => enabled(t, c) && found(t)
   const part = (n: string) => readFileSync(`${DIR}${n}.md`, "utf8")
+  const graphify = () => part("graphify").replace("--budget 4000", `--budget ${c.graphifyQueryBudget ?? 4000}`) // config graphifyQueryBudget; unset keeps the text as it was
   const secrets = part("secrets").trimEnd()
   const parts = [
     part("core"),
     on("caveman") && part("caveman"),
-    on("graphify") && part("graphify"),
+    on("graphify") && graphify(),
     on("rtk") && part("rtk"),
     on("jev") ? `${secrets.replace("## Secrets", "## Secrets and Jev")} ${part("jev").trimEnd()}` : secrets,
     on("ponytail") && part("ponytail"),
@@ -61,9 +62,10 @@ export function agentRules(c: Pick<Config, "tools" | "safety" | "paths"> = confi
   return parts.map((x) => x.replace(/\s+$/, "")).join("\n\n") + "\n"
 }
 
-let cached: string | undefined
-/** The rules for this process (detection runs once). */
-export const rules = () => (cached ??= agentRules())
+const seen = new Map<Tool, boolean>()
+const foundOnce: Detect = (t) => seen.get(t) ?? (seen.set(t, detect(t)), seen.get(t)!)
+/** The rules for this run: detection runs once per process, the config is read each time, so an experiment arm's tools and graphifyQueryBudget reach only its own runs. */
+export const rules = () => agentRules(config(), foundOnce)
 
 /** `dobby tools`: one line per tool. */
 export function toolsTable(c: Config = config(), found: Detect = detect): string {

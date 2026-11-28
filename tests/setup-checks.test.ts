@@ -18,7 +18,7 @@ test("checks: every tool, sign-in and add-on gets a row and a fix; optional add-
   assert.deepEqual([by["Node"].ok, by["git"].detail, by["GitHub sign-in"].detail], [true, "2.47.1", "signed in as alice"])
   assert.deepEqual([by["Claude Code"].ok, by["Claude sign-in"].ok, by["config"].ok], [false, false, false])
   assert.equal(by["Claude Code"].fix, "npm install -g @anthropic-ai/claude-code")
-  assert.deepEqual(rows.filter((r) => !r.required).map((r) => r.name), ["shell", "sandbox runner", "git push over HTTPS", "sandbox", "config warnings", "graphify", "disk", "Discord", "Jev"])
+  assert.deepEqual(rows.filter((r) => !r.required).map((r) => r.name), ["shell", "sandbox runner", "git push over HTTPS", "sandbox", "step sandbox", "config warnings", "graphify", "disk", "Discord", "Jev"])
   assert.equal(by["git identity"].detail, "commits as git version 2.47.1") // the fake probe echoes the same line for every command
   assert.equal(by["sandbox"].ok, true)
   const noEmail = await basics({ probe: async (c, a) => ({ ok: !(c === "git" && a[0] === "config"), out: "" }), node: "24.18.0", platform: "linux", secrets: {}, env: {}, configPath: `${dir}/none.json` })
@@ -30,9 +30,22 @@ test("checks: every tool, sign-in and add-on gets a row and a fix; optional add-
   assert.match(text, /✗ Claude Code: not installed\n    fix: npm install -g @anthropic-ai\/claude-code/)
   assert.match(text, /· Discord: off/)
   writeFileSync(`${dir}/c.json`, "{}")
-  const withJobs = await basics({ exists: () => true, probe: async (c, a) => ({ ok: !(c === "launchctl" && /\.(cos|telegram)$/.test(a[1])), out: "x 1.0" }), node: "22.12.0", platform: "darwin", uid: 501, secrets: { DISCORD_BOT_TOKEN: "t" }, env: { JEV_API_KEY: "k" }, configPath: `${dir}/c.json`, jobs: true, read: () => { throw new Error("no file") } })
+  const withJobs = await basics({ exists: () => true, probe: async (c, a) => ({ ok: !(c === "launchctl" && /\.(cos|telegram)$/.test(a[1])), out: "x 1.0" }), node: "22.12.0", platform: "darwin", uid: 501, secrets: { DISCORD_BOT_TOKEN: "t" }, env: { JEV_API_KEY: "k" }, configPath: `${dir}/c.json`, jobs: true, home: dir, read: () => { throw new Error("no file") } })
   const j = withJobs.find((r) => r.name === "background jobs")!
   assert.deepEqual([j.ok, j.detail, withJobs[0].ok], [false, "not loaded: cos", false])
+  // jobs off by choice (init --no-jobs) and none loaded: skipped with the dobby start hint, never a required failure
+  const none = { exists: () => true, probe: async () => ({ ok: false, out: "" }), node: "22.12.0", platform: "darwin" as const, uid: 501, secrets: {}, env: {}, configPath: `${dir}/c.json`, jobs: true, home: dir, read: () => { throw new Error("no file") } }
+  const chosen = (await basics({ ...none, jobsOff: true })).find((r) => r.name === "background jobs")!
+  assert.deepEqual([chosen.required, chosen.ok, /skipped by choice/.test(chosen.detail), /^dobby start /.test(chosen.fix!)], [false, false, true, true])
+  assert.match(formatChecks([chosen]), /^· background jobs: skipped by choice/)
+  const unchosen = (await basics({ ...none, jobsOff: false })).find((r) => r.name === "background jobs")!
+  assert.deepEqual([unchosen.required, unchosen.ok], [true, false]) // not chosen: still a required failure
+  // Discord not set up: `jobs install` skips the listener on purpose, so only the listener missing is no red cross; another job missing still is
+  const noListener = (secrets: Record<string, string>, down: RegExp) => basics({ ...none, secrets, probe: async (c, a) => ({ ok: !(c === "launchctl" && down.test(a[1])), out: "" }) }).then((r) => r.find((x) => x.name === "background jobs")!)
+  const skipped = await noListener({}, /\.(listener|telegram)$/)
+  assert.deepEqual([skipped.ok, skipped.detail], [true, "5 loaded (listener skipped: Discord is not set up)"])
+  assert.equal((await noListener({}, /\.(listener|telegram|cos)$/)).detail, "not loaded: cos")
+  assert.equal((await noListener({ DISCORD_BOT_TOKEN: "t" }, /\.(listener|telegram)$/)).ok, false) // Discord is set up: the listener must run
   assert.deepEqual([nodeOk("22.18.0"), nodeOk("23.6.1"), nodeOk("24.0.0"), nodeOk("25.1.2")], [false, false, true, true])
 })
 
@@ -168,7 +181,11 @@ test("doctor: config warnings row is ok when none, optional for a dropped settin
   assert.match((await row(["a", "b", "c", "d", "e"])).detail, /^a; b; c; \+2 more$/)
 })
 
-test("jobs: install moves an old telegram job to listener; uninstall removes both names", () => {
+test("jobs: install moves an old telegram job to listener; uninstall removes both names", (t) => {
+  // a builder runs with its own DOBBY_DIR; these bare plists record none, so clear it or they read as another install's
+  const keepDir = process.env.DOBBY_DIR
+  delete process.env.DOBBY_DIR
+  t.after(() => { if (keepDir !== undefined) process.env.DOBBY_DIR = keepDir })
   const home = mkdtempSync(`${tmpdir()}/dobby-jobs-old-`)
   mkdirSync(`${home}/Library/LaunchAgents`, { recursive: true })
   const oldPlist = `${home}/Library/LaunchAgents/com.dobby.telegram.plist`
@@ -251,7 +268,10 @@ test("jobs: install shows a failing last run, a bin that cannot start, a copy in
   assert.equal(ephemeral("/usr/local/lib/node_modules/dobby-ai/bin/dobby", ["/tmp"]), false)
   // Linux: no user bus
   const nobus: Run = (c, a) => (a[1] === "show-environment" ? { ok: false, out: "Failed to connect to bus" } : ok)
-  assert.match(installJobs({ bin: "/b", home, uid: 1000, os: "linux", run: nobus, log: () => {} })[0].detail, /no systemd user session.*dobby start in tmux.*wsl\.conf/)
+  assert.match(installJobs({ bin: "/b", home, uid: 1000, os: "linux", run: nobus, log: () => {}, wsl: true })[0].detail, /no systemd user session.*dobby start in tmux.*wsl\.conf/)
+  const plain = installJobs({ bin: "/b", home, uid: 1000, os: "linux", run: nobus, log: () => {}, wsl: false, user: "ann" })[0].detail
+  assert.match(plain, /no systemd user session.*dobby start in tmux.*log in.*loginctl enable-linger ann/)
+  assert.doesNotMatch(plain, /wsl/i)
   // Linux: lingering refused
   const logs: string[] = []
   const nolinger: Run = (c, a) => (a[0] === "show-user" ? { ok: true, out: "Linger=no" } : { ok: true, out: "ActiveState=active\nExecMainStatus=0" })
@@ -303,4 +323,14 @@ test("install: global install returns the package folder; a failed npm says why;
   assert.deepEqual([old.status, /Node 22\.1\.0 is too old\. Install Node 24 or newer/.test(old.stderr)], [1, true])
   const none = spawnSync("/bin/sh", [`${process.cwd()}/bin/dobby`, "--version"], { encoding: "utf8", env: { PATH: "/nonexistent", HOME: d } })
   assert.deepEqual([none.status, /node was not found/.test(none.stderr)], [1, true])
+})
+
+test("backgroundJobs=false from init --no-jobs is cleared again by unset (init and jobs install do this)", async () => {
+  const { configSetText } = await import("../src/config-edit.ts")
+  const file = `${mkdtempSync(`${tmpdir()}/dobby-nojobs-`)}/config.json`
+  writeFileSync(file, "{}")
+  configSetText({ key: "backgroundJobs", value: false }, { file })
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).backgroundJobs, false)
+  configSetText({ key: "backgroundJobs", unset: true }, { file })
+  assert.equal("backgroundJobs" in JSON.parse(readFileSync(file, "utf8")), false)
 })

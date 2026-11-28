@@ -1,10 +1,14 @@
 // A ticket sitting in "fixing" for over 24h gets ONE #needs-you card (key stuck:<id>), edited on later ticks, never reposted.
 // The Haiku summary is made once (kv stuck:top:<id>) and reused, so the owner-touch log counts one touch per card, not one per edit.
+// A card is edited only when its text changed (hash in kv stuck:hash:<id>); tickets of a paused project are skipped.
 // Without Discord there is no edit: the terminal gets the card once (kv stuck:sent:<id>). A ticket that leaves fixing settles its card to "Resolved".
-import { DATA, type DB } from "./db.ts"
+import { createHash } from "node:crypto"
+import { WT, type DB } from "./db.ts"
+import { pauseList } from "./pause.ts"
 import { kv, setKv } from "./chat/common.ts"
 import { chatOn as discordOn, chatPrefix, platform } from "./chat/platform.ts"
 import { getTicket, loadProjects, resetCounts, setTicket, type Project } from "./lib.ts"
+import { askReason } from "./lessons.ts"
 import { asIs, clip, needsYou, notify, shortTitle, type Buttons } from "./notify.ts"
 import { realSettle, run, type Run } from "./graphs/review.ts"
 
@@ -12,13 +16,13 @@ const STUCK_MS = 24 * 3600_000
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/
 
 export type Deps = { top: typeof needsYou; send: (key: string, text: string, buttons: Buttons) => Promise<unknown>; settle: (key: string, text: string) => Promise<unknown>; discord: () => boolean }
-const real: Deps = {
+export const real: Deps = {
   top: needsYou,
   discord: () => discordOn() !== null,
   settle: realSettle,
   send: async (key, text, buttons) => {
     const ddb = discordOn()
-    if (!ddb) return !!await notify(text, fetch, buttons, { kind: "stuck" }, asIs)
+    if (!ddb) return (await notify(text, fetch, buttons, { kind: "stuck" }, asIs), true) // terminal-only: notify() returns false there but the card did reach the owner
     try {
       await (await platform()).upsert(ddb, key, { kind: "stuck" }, text, buttons)
     } catch (e) {
@@ -36,7 +40,9 @@ export async function stuckScan(db: DB, d: Deps = real, now = Date.now()): Promi
   const out: string[] = []
   const rows = db.prepare("SELECT id, project, title, note, updated_at FROM tickets WHERE status='fixing' AND dup_of IS NULL AND updated_at<?").all(new Date(now - STUCK_MS).toISOString()) as Row[]
   const discord = d.discord()
+  const heldProjects = new Set(pauseList(db, now).map((p) => p.scope)) // the project level only: paused(kind "notify") ignores project pauses on purpose
   for (const t of rows) {
+    if (heldProjects.has(`project ${t.project}`)) continue // card neither refreshed, settled nor forgotten; the hash check runs as normal after resume
     if (!discord && kv(db, `stuck:sent:${t.id}`)) continue
     const pr = t.note?.match(PR_URL)?.[0]
     const buttons: Buttons = [{ text: "🔁 Retry from scratch", data: `stuckretry ${t.id}` }, { text: "✖️ Decline", data: `stuckdecline ${t.id}` }, ...(pr ? [{ text: "🔗 Open PR", data: "", url: pr }] : [])]
@@ -48,8 +54,12 @@ export async function stuckScan(db: DB, d: Deps = real, now = Date.now()): Promi
       top = full.endsWith(body) ? full.slice(0, full.length - body.length) : ""
       setKv(db, `stuck:top:${t.id}`, top)
     }
+    const hash = createHash("sha256").update(top + body).digest("hex")
+    if (kv(db, `stuck:hash:${t.id}`) === hash) continue // same text as last time: no edit
     const sent = await d.send(`stuck:${t.id}`, top + body, buttons)
     if (discord || sent) setKv(db, discord ? `stuck:open:${t.id}` : `stuck:sent:${t.id}`, "1") // no Discord: only a delivered card counts as sent
+    if (!sent) continue // edit failed: keep the old hash so the next tick tries again
+    setKv(db, `stuck:hash:${t.id}`, hash)
     out.push(`stuck: #${t.id} card sent or refreshed`)
   }
   const stuckIds = new Set((db.prepare("SELECT id FROM tickets WHERE status='fixing' AND dup_of IS NULL").all() as { id: number }[]).map((r) => r.id)) // by status, not age: a note update must not settle the card of a ticket still in fixing
@@ -65,7 +75,7 @@ export async function stuckScan(db: DB, d: Deps = real, now = Date.now()): Promi
   return out
 }
 
-const forget = (db: DB, id: number) => db.prepare("DELETE FROM kv WHERE k IN (?, ?, ?, ?)").run(`stuck:open:${id}`, `stuck:top:${id}`, `stuck:sent:${id}`, `${chatPrefix()}:msg:stuck:${id}`)
+const forget = (db: DB, id: number) => db.prepare("DELETE FROM kv WHERE k IN (?, ?, ?, ?, ?)").run(`stuck:hash:${id}`, `stuck:open:${id}`,`stuck:top:${id}`, `stuck:sent:${id}`, `${chatPrefix()}:msg:stuck:${id}`)
 
 /**
  * The card's buttons. retry = close the PR and its branch, back to ready (a builder starts from the base branch);
@@ -110,7 +120,7 @@ export function cancelTicket(db: DB, id: number, d: CancelDeps = {}): string {
   const t = getTicket(db, id)
   if (!t) return `no ticket #${id}`
   if (t.status === "shipped" || t.status === "declined") return `#${id} is already ${t.status}.`
-  setTicket(db, id, { status: "declined", note: "cancelled by the owner" })
+  setTicket(db, id, { status: "declined", note: t.note ? `${t.note}\ncancelled by the owner` : "cancelled by the owner" }) // keeps the failure reason a failed ticket carried
   if (db.prepare("SELECT 1 FROM kv WHERE k=?").get(`build:${id}`)) setKv(db, `cancel:${id}`, "1") // only a live build needs the guard; its end clears it
   const did: string[] = []
   const groups = (db.prepare("SELECT k FROM kv WHERE k LIKE ?").all(`pgid:${id}:%`) as { k: string }[]).map((x) => Number(x.k.split(":")[2])).filter((n) => n > 1)
@@ -119,7 +129,7 @@ export function cancelTicket(db: DB, id: number, d: CancelDeps = {}): string {
   if (groups.length) did.push("Build stopped")
   const repo = projects[t.project]?.repo, branch = t.branch ?? `dobby/${id}`
   if (repo && /^[\w./-]+$/.test(branch) && !branch.startsWith("-")) {
-    const wt = `${DATA}/wt/${t.project}-${id}`
+    const wt = `${WT}/${t.project}-${id}`
     if (r("git", ["worktree", "remove", "--force", wt], repo).ok) did.push("worktree removed")
     r("git", ["branch", "-D", branch], repo) // best effort
   }
@@ -133,5 +143,6 @@ export function cancelTicket(db: DB, id: number, d: CancelDeps = {}): string {
     if (c.ok) (dropPrWork(db, t, url), did.push("PR closed"))
   }
   forget(db, id)
+  askReason(db, { project: t.project, kind: "decline", ref: id, title: t.title }) // lessons.enabled: one question, why
   return `Cancelled: ${shortTitle(t.title)}.${did.length ? ` ${did.join(", ")}.` : ""}`
 }

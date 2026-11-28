@@ -130,7 +130,7 @@ export function createSetup(deps: SetupDeps, emit: (state: unknown) => void = ()
           const bad = v.checks.find((c) => !c.ok)
           if (bad?.tail) tails[repoName(d)] = bad.tail
           Object.assign(row, bad
-            ? { state: "failed", step: bad.step, command: bad.step === "install" ? d.install : d.test, secs: bad.secs, last: bad.last, fix: `Run \`${bad.step === "install" ? d.install : d.test}\` in ${tidy(d.dir)} until it passes, then check again.` }
+            ? { state: "failed", step: bad.step, command: bad.step === "install" ? d.install : d.test, secs: bad.secs, last: bad.last, fix: bad.fail ? `${bad.fail.why} ${bad.fail.fixes[0]} (\`${bad.step === "install" ? d.install : d.test}\`, in ${tidy(d.dir)})` : `Run \`${bad.step === "install" ? d.install : d.test}\` in ${tidy(d.dir)} until it passes, then check again.` }
             : { state: "ok", step: null, command: null, secs: Math.round((Date.now() - t0) / 1000), last: v.checks.at(-1)?.last ?? "", testsOff: false, notes: row.notes })
           push()
         }
@@ -179,7 +179,7 @@ export function createSetup(deps: SetupDeps, emit: (state: unknown) => void = ()
         ...(chatStatus().discordToken ? [] : [{ name: "Discord bot token", command: "dobby add discord", why: "asks for the token in the terminal, hidden. This page never takes it." }]),
         ...(checks?.some((r) => r.name === "Claude sign-in" && !r.ok) ? [{ name: "Anthropic API key", command: "dobby init", why: "no plan sign-in: dobby init in a terminal asks plan or key, hidden. This page never takes it." }] : []),
       ],
-      weekCap: cfg.pacing?.weekCap ?? 95,
+      weekCap: cfg.pacing?.weekCap ?? 50, // a new install's starting cap (STARTING_WEEK_CAP)
       settingsSaved,
       jobList: JOBS.map((j) => ({ name: j.name, what: j.what })), jobs,
       jobsAvailable: platform === "darwin" || platform === "linux",

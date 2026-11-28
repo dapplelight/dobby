@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { test } from "node:test"
 
 const dir = mkdtempSync(`${tmpdir()}/dobby-scout-config-`)
-writeFileSync(`${dir}/c.json`, JSON.stringify({ timezone: "UTC", scout: { hour: 2 } }))
+writeFileSync(`${dir}/c.json`, JSON.stringify({ timezone: "UTC", coach: { enabled: true, hour: 2 } }))
 process.env.DOBBY_CONFIG = `${dir}/c.json`
 process.env.DOBBY_DIR = dir
 const { open } = await import("../src/db.ts")

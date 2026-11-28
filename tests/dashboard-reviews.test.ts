@@ -13,11 +13,11 @@ const D = await import("../src/dashboard.ts")
 const S = await import("../src/dashboard-server.ts")
 const A = await import("../src/actions.ts")
 const F = await import("../src/findings.ts")
+const { windowStart } = await import("../src/config.ts")
 const G = await import("../src/graphs/review.ts")
 const { DIFF_MAX, diffTextReader } = await import("../src/diffstat.ts")
 const { parseDiff } = await import("../src/diff-parse.ts")
 const { TicketDetail, ReviewsPage } = await import("../src/api-schema.ts")
-const { ACTIONS } = await import("../dashboard/src/actions.ts")
 
 const NOW = Date.parse("2026-10-20T12:00:00Z")
 const WEEK = 7 * 86_400_000
@@ -41,11 +41,25 @@ test("findings: stored per head, unsafe paths dropped, a re-reported one is not 
   assert.equal(F.kindOf("Add a test for the empty list"), "Missing test"); assert.equal(F.kindOf("User input reaches the query unescaped"), "Security"); assert.equal(F.kindOf("Hmm"), "Other")
 })
 
+test("a merged finding (#2316): one row with its other lines, unsafe ones dropped, counted once, and the ticket view lists every line", () => {
+  const db = open(":memory:")
+  const f = { ...find("a.ts", 10, "high", "Expected built from the result"), also: [{ path: "a.ts", line: 20 }, { path: "b.ts", line: 3 }, { path: "../x", line: 1 }] }
+  F.saveFindings(db, "acme/shop", 7, "s1", 1, at(NOW), [f, find("c.ts", 1, "low")])
+  assert.equal(F.findingsOf(db, "acme/shop", 7).length, 2, "13 lines or 3, one finding is one row")
+  const row = F.findingsOf(db, "acme/shop", 7)[0]
+  assert.deepEqual(F.alsoOf(row.also), [{ path: "a.ts", line: 20 }, { path: "b.ts", line: 3 }])
+  assert.equal(F.alsoText(row.also), " Also on: a.ts:20, b.ts:3")
+  assert.equal(F.alsoText(F.findingsOf(db, "acme/shop", 7)[1].also), "", "a one-line finding has no also")
+  assert.deepEqual(F.alsoOf("not json"), [])
+})
+
 test("review numbers: six weekly send-back rates, median review time, share of findings fixed, reverts", () => {
   const db = open(":memory:")
-  // week w (0 = oldest of the six) holds w+2 reviews, the first of them failing: rates 50, 33, 25, 20, 17, 14
+  // week w (0 = oldest of the six, the newest starting at midnight six days back) holds w+2 pull requests, the first sent back: rates 50, 33, 25, 20, 17, 14
   let n = 0
-  for (let w = 0; w < 6; w++) for (let i = 0; i < w + 2; i++) review(db, "acme/shop", 100 + n, `h${n++}`, i === 0 ? "fail" : "pass", NOW - (6 - w) * WEEK + 3_600_000 * (i + 1) + 1000, 2 + (n % 5))
+  const start = windowStart(7, NOW)
+  for (let w = 0; w < 6; w++) for (let i = 0; i < w + 2; i++) review(db, "acme/shop", 100 + n, `h${n++}`, i === 0 ? "fail" : "pass", start - (5 - w) * WEEK + 3_600_000 * (i + 1) + 1000, 2 + (n % 5))
+  review(db, "acme/shop", 100 + n - 1, "again", "pass", NOW - 60_000, 3) // a second round of a PR this week: still one pull request
   const m = F.reviewNumbers(db, NOW)
   assert.deepEqual(m.weeks.map((w) => w.pct), [50, 33, 25, 20, 17, 14])
   assert.equal(m.weeks.at(-1)!.reviews, 7)
@@ -57,6 +71,7 @@ test("review numbers: six weekly send-back rates, median review time, share of f
   db.prepare("INSERT INTO runs (at,project,kind,ok,human) VALUES (?, 'shop', 'build', 1, 'reverted')").run(at(NOW - 3_600_000))
   const m2 = F.reviewNumbers(db, NOW)
   assert.deepEqual(m2.findings, { total: 10, fixed: 5, dismissed: 2, open: 3 }); assert.equal(m2.fixedPct, 50); assert.equal(m2.reverts, 1)
+  assert.equal(m2.weeks.at(-1)!.reviews, m2.reviewed, "the newest week bar is the headline")
   assert.deepEqual(m2.kinds.map((k) => [k.kind, k.b, k.s, k.n]), [["Edge case", 0, 1, 5], ["Missing test", 2, 2, 0]])
   assert.equal(F.reviewNumbers(open(":memory:"), NOW).medianMinutes, null, "no reviews: no median")
 })
@@ -85,15 +100,28 @@ test("ticketDetail: files with add and del, findings with their line's own text,
   assert.equal(r.prs[0].ticket, 198); assert.equal(r.prs[0].round, 2); assert.deepEqual([r.prs[0].b, r.prs[0].s, r.prs[0].n], [1, 0, 1]); assert.equal(r.prs[0].tookMin, 8)
 })
 
+test("ticketDetail outside: the reader's answer is added and fits the schema; no reader, no graph or no PR: the field is absent, never an error", () => {
+  const db = withPr()
+  const out = [{ file: "api/orders.ts", name: "remove", total: 1, callers: [{ file: "web/list.ts", line: 4, tested: false }] }]
+  const seen: string[][] = []
+  const t = D.ticketDetail(db, 198, NOW, diffOf(), (project, repo, diff) => (seen.push([project, repo, diff]), out))!
+  assert.deepEqual(t.outside, out); assert.deepEqual(seen, [["shop", "acme/shop", DIFF]])
+  assert.equal(TicketDetail.safeParse(JSON.parse(JSON.stringify(t))).success, true)
+  assert.ok(!("outside" in D.ticketDetail(db, 198, NOW, diffOf())!), "no reader")
+  assert.ok(!("outside" in D.ticketDetail(db, 198, NOW, diffOf(), () => null)!), "no graph")
+  assert.equal(TicketDetail.safeParse({ ...JSON.parse(JSON.stringify(t)), outside: [{ file: 1 }] }).success, false)
+})
+
 test("diff: clipped at 200 KB with the count left out; read with git in the project's own clone only; a finding's path outside it is never used", () => {
   const calls: { args: string[]; cwd: string }[] = []
   const big = `${DIFF}${"+x\n".repeat(DIFF_MAX)}`
   const read = diffTextReader((args, cwd) => (calls.push({ args, cwd }), big), () => ({ shop: { repo: "/clones/shop", base: "main" } as any }))
   const d = read("shop", "dobby/198-bulk")!
   assert.equal(d.text.length, DIFF_MAX); assert.equal(d.clipped, big.length - DIFF_MAX)
-  assert.deepEqual(calls, [{ args: ["diff", "main...dobby/198-bulk"], cwd: "/clones/shop" }])
+  // the fake answers the origin/main check too, so the diff is against GitHub's copy of main
+  assert.deepEqual(calls, [{ args: ["rev-parse", "--verify", "--quiet", "origin/main"], cwd: "/clones/shop" }, { args: ["diff", "origin/main...dobby/198-bulk"], cwd: "/clones/shop" }])
   for (const bad of ["../../etc", "-x", "a b", "a;b", ""]) assert.equal(read("shop", bad), null, bad)
-  assert.equal(read("nope", "dobby/1"), null); assert.equal(calls.length, 1, "nothing else reached git")
+  assert.equal(read("nope", "dobby/1"), null); assert.equal(calls.length, 2, "nothing else reached git")
   assert.equal(diffTextReader(() => null, () => ({ shop: { repo: "/c", base: "main" } as any }))("shop", "dobby/1"), null)
   // a stored finding whose path leaves the clone (an old row) is not served, and no file is ever opened for it
   const db = withPr()
@@ -161,7 +189,14 @@ test("finding actions: dismiss and rule store a learning for the repo and set th
   const db = withPr()
   const [a, b] = F.findingsOf(db, "acme/shop", 198)
   const learned = () => JSON.parse(kv(db, "review:learn:acme/shop") ?? "[]") as { path: string; problem: string }[]
-  assert.match((await A.runAction(db, "dismiss-finding", { id: a.id })).text, /Dismissed/)
+  const cards: { text: string; buttons: { data: string }[] }[] = []
+  const dd = { ...A.real, inbox: async (text: string, buttons: any) => void cards.push({ text, buttons }) }
+  const dismissed = (await A.runAction(db, "dismiss-finding", { id: a.id }, dd)).text
+  assert.match(dismissed, /Dismissed/)
+  assert.match(dismissed, new RegExp(`Save it as a repo rule\\? "${F.proposeRule(a.problem)}" \\(dobby findingrule ${a.id}\\)`)) // the proposal is one line, "we allow X here"
+  assert.equal(F.proposeRule("Totals are summed twice. Remove one."), "We allow this here: Totals are summed twice.")
+  assert.deepEqual(cards.map((c) => [c.text.includes(F.proposeRule(a.problem)), c.buttons[0].data]), [[true, `findingrule ${a.id}`]]) // the card's one tap saves it
+  assert.equal(learned().length, 1) // the dismissal itself saves the finding as intentional; the rule waits for the tap
   assert.deepEqual(learned().map((l) => [l.path, l.problem]), [["api/orders.ts", a.problem]])
   assert.equal(F.findingById(db, a.id)!.state, "dismissed")
   assert.match((await A.runAction(db, "dismiss-finding", { id: a.id })).text, /already dismissed/)
@@ -186,18 +221,6 @@ test("apply: a fixed or unknown finding is refused before anything runs", async 
   assert.deepEqual(ran, [])
 })
 
-test("three doors: every finding action has keys, a label, a CLI verb and an MCP op, and is on the server's allowlist", () => {
-  const cli = readFileSync(new URL("../src/cli.ts", import.meta.url), "utf8")
-  for (const [id, action] of [["apply-finding", "applyFinding"], ["dismiss-finding", "dismissFinding"], ["rule-from-finding", "ruleFromFinding"]]) {
-    const e = ACTIONS.find((x) => x.id === id)!
-    assert.ok(e && e.keys.length && e.label && e.scope === "detail", id); assert.equal(e.action, action)
-    assert.match(cli, new RegExp(`case "${e.cli}"`), `${id}: no CLI verb ${e.cli}`)
-    const [tool, op] = e.mcp!.split("/")
-    assert.ok(A.actions.some((x) => x.mcp.tool === tool && x.mcp.op === op), `${id}: no MCP op ${e.mcp}`)
-    assert.ok((S.DASHBOARD_ACTIONS as readonly string[]).includes(action))
-  }
-})
-
 test("a pass settles the earlier findings as fixed", () => {
   const db = open(":memory:")
   review(db, "acme/shop", 3, "p1", "fail", NOW - 100_000, 5)
@@ -205,4 +228,20 @@ test("a pass settles the earlier findings as fixed", () => {
   review(db, "acme/shop", 3, "p2", "pass", NOW, 3)
   F.saveFindings(db, "acme/shop", 3, "p2", 2, at(NOW), [], [])
   assert.deepEqual(F.findingsOf(db, "acme/shop", 3).map((f) => f.state), ["fixed"])
+})
+
+test("UAT 3 Nov: a PR no ticket made shows its own title; /api/tickets lists every ticket for the palette", async () => {
+  const db = withPr()
+  review(db, "acme/shop", 731, "z1", "pass", NOW - 3_600_000)
+  assert.equal(D.reviewsPage(db, NOW).prs.find((p) => p.pr === 731)!.title, "Pull request 731") // no title stored yet
+  db.prepare("UPDATE reviews SET title='Bump the lockfile' WHERE pr=731").run()
+  assert.equal(D.reviewsPage(db, NOW).prs.find((p) => p.pr === 731)!.title, "Bump the lockfile")
+  db.prepare("UPDATE tickets SET status='done' WHERE id=198").run()
+  const { server, base } = await up(db)
+  try {
+    assert.equal((await call(base, { path: "/api/tickets", token: false })).status, 401)
+    const all = (await call(base, { path: "/api/tickets" })).body as { id: number; ref: string; status: string }[]
+    const t = all.find((x) => x.id === 198)!
+    assert.equal(t.status, "done"); assert.match(t.ref, /#198$/)
+  } finally { server.close() }
 })

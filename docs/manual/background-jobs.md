@@ -20,7 +20,6 @@ sidebar: { group: Guides, order: 4 }
 |---|---|
 | `tick` | Always. Plans and builds the next ticket, and runs the review scan when Discord is off. |
 | `listener` | Always, with Discord only. Messages and the review scan. |
-| `dashboard` | Always. The dashboard at `http://127.0.0.1:4710`. |
 | `health` | Hourly. Checks jobs, disk and pipeline. |
 | `cos` | Daily at 08:05. The morning brief. |
 | `graphify` | Daily at 05:30. Refreshes code maps. |

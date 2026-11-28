@@ -78,7 +78,8 @@ export const DOBBY_ROLES: Record<string, RoleSpec> = {
   onboarder: { kind: "text" },
   "chief-of-staff": { kind: "text", ownerData: true },
   "front-desk": { kind: "text", ownerData: true },
-  scout: { kind: "text" },
+  coach: { kind: "text" },
+  scout: { kind: "text" }, // the old role name
   "safety-classifier": { kind: "text" }, // yes/no on a ticket text + file list (src/safety.ts): cheap tier, no owner data
   brainstorm: { kind: "text", ownerData: true },
 }

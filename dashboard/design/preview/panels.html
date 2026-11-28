@@ -1,0 +1,15 @@
+<!-- @dsCard group="Components" -->
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dobby · Panels</title>
+<link rel="stylesheet" href="dobby.css">
+</head>
+<body>
+<h1 class="card-title">Panels</h1>
+<p class="card-sub">Panels hold one thing at a time: a role, a dialog, a summary. Never cards in cards; lists inside a panel are rows.</p>
+<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))"><div class="panel"><div class="line" style="justify-content:space-between"><span class="t-row">Builder</span><span class="t-meta">16.5%</span></div><p class="t-small" style="margin:2px 0 0"><span class="mono">builder</span> · sonnet, high effort</p><p class="t-body">Takes one ticket, writes the change on its own branch and runs the checks.</p><div class="line"><button class="btn btn-sm">Edit instructions</button><button class="btn btn-sm btn-ghost">Pause builders</button></div></div><div class="panel"><p class="t-row" style="margin:0">Everything</p><p class="t-small">Stops all work and kills running builds. Held merges and deploys wait.</p><button class="btn btn-broken">Pause everything</button></div></div>
+</body>
+</html>

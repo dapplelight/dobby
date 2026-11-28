@@ -45,7 +45,7 @@ test("cancel a running ticket: declined, only its own process groups get SIGTERM
   assert.ok(f.calls.includes(`git worktree remove --force ${DATA}/wt/tally-${id} @/repo/tally`), f.calls.join("\n"))
   assert.ok(f.calls.includes(`gh pr close ${PR} --delete-branch @/repo/tally`), f.calls.join("\n"))
   assert.equal(getTicket(db, id)?.status, "declined")
-  assert.equal(getTicket(db, id)?.note, "cancelled by the owner")
+  assert.equal(getTicket(db, id)?.note, `PR\n${PR}\ncancelled by the owner`) // appended: the earlier note (a failure reason, the PR link) stays
   assert.equal(getTicket(db, other)?.status, "running")
   assert.ok(kvHas(`pgid:${other}:5555`) && !kvHas(`pgid:${id}:4242`) && !kvHas("automerge:o/tally#7") && kvHas(`cancel:${id}`))
   setTicket(db, id, { status: "failed" })
@@ -53,6 +53,12 @@ test("cancel a running ticket: declined, only its own process groups get SIGTERM
   db.prepare("DELETE FROM kv WHERE k=?").run(`build:${id}`) // build over: the owner can revive it later
   setTicket(db, id, { status: "ready" })
   assert.equal(getTicket(db, id)?.status, "ready")
+})
+
+test("cancel a failed ticket: the failure reason stays in the note", () => {
+  const id = mk("Push it", { status: "failed", note: "push to dobby/5: rejected (non-fast-forward)" })
+  cancelTicket(db, id, fake().d)
+  assert.equal(getTicket(db, id)?.note, "push to dobby/5: rejected (non-fast-forward)\ncancelled by the owner")
 })
 
 test("cancel a fix ticket: the PR it was fixing stays open", () => {

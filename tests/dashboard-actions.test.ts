@@ -244,3 +244,34 @@ test("a refused command exits 1 with its plain line (dashboard shows it as a fai
   assert.equal(run("queue", String(add(db, "backlog", "Add a copy button"))).status, 0)
   db.close()
 })
+
+test("action: the same direct action twice at once runs once; the second answers 409 (UAT 3 Nov double click)", async () => {
+  const db = open(":memory:")
+  const calls: string[][] = []
+  let release!: () => void
+  const gate = new Promise<void>((ok) => (release = ok))
+  const server = S.createDashboard(db, { token: TOKEN, dist: `${dir}/no-dist`, exec: async (a) => { calls.push(a); await gate; return { ok: true, out: "done\n" } } })
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok))
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  try {
+    const body = j({ action: "reviewfix", repo: "o/r", pr: 1 })
+    const first = post(base, { body })
+    while (!calls.length) await new Promise((ok) => setTimeout(ok, 5))
+    const second = await post(base, { body })
+    assert.equal(second.status, 409)
+    release()
+    assert.equal((await first).status, 200)
+    assert.equal(calls.length, 1)
+    assert.equal((await post(base, { body })).status, 200) // once it finished, it can run again
+  } finally { server.close() }
+})
+
+test("Retry deploy never merges a revert: deploy stays deploy even with a revert PR open, mergeRevert is its own action", async () => {
+  const { db, server, base } = await up()
+  try {
+    db.prepare("INSERT INTO kv VALUES ('watch:broke:tally', ?)").run(j({ head: "abc1234", checks: ["health check"], at: 1, pr: 7, repo: "acme/tally" }))
+    assert.match(JSON.parse((await post(base, { body: j({ action: "deploy", project: "tally" }) })).body).message, /^deploy tally in /)
+    assert.match(JSON.parse((await post(base, { body: j({ action: "mergeRevert", project: "tally" }) })).body).message, /^mergeRevert tally in /)
+    assert.equal((await post(base, { body: j({ action: "mergeRevert" }) })).status, 400)
+  } finally { server.close() }
+})
