@@ -16,6 +16,7 @@ Builders stop taking new tickets. Running builds finish their current step.
 ```bash title="Terminal"
 dobby pause merges
 dobby pause project shopfront
+dobby pause planning project shopfront
 dobby pause ticket 41
 dobby resume merges
 ```
@@ -27,7 +28,8 @@ dobby resume merges
 | `merges` | Merges. |
 | `deploys` | Deploys. |
 | `planning` | The Engineering Manager and Product Manager. |
-| `scout` | The Talent Scout. |
+| `planning project <name>` | The Product Manager, Lead and Program Manager for that one project. Its builds, reviews, merges and deploys keep running. `dobby resume planning project <name>` turns it back on. A global `pause planning` wins: while it is on, no project plans. `dobby status` says which projects have planning on or off. |
+| `coach` | Coach (`scout` is still accepted). |
 | `notify` | Messages to you. |
 
 ## Stop everything now

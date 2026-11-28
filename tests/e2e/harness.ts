@@ -30,7 +30,7 @@ export type Opts = {
   /** Scale for Dobby's waits (merge.ts waits 20 s for checks to register). */
   sleepScale?: number
 }
-export type Call = { n: number; role: string; model?: string; resume?: string; cwd: string; args: string[]; promptChars: number }
+export type Call = { n: number; role: string; model?: string; resume?: string; cwd: string; args: string[]; promptChars: number; prompt?: string }
 export type Pr = { repo: string; number: number; title: string; body: string; head: string; base: string; draft: boolean; state: string; author: string; lastHead: string; comments: { id: number; user: string; body: string }[]; reviews: { state: string; commit_id: string; comments: unknown[] }[] }
 export type Ticket = { id: number; project: string; title: string; status: string; note: string | null; branch: string | null; done_when: string }
 
@@ -52,7 +52,7 @@ export function world(o: Opts = {}) {
   writeFileSync(`${dir.home}/.gitconfig`, "[user]\n\tname = Dobby Test\n\temail = test@example.test\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[protocol \"file\"]\n\tallow = always\n")
   writeFileSync(`${root}/config.json`, JSON.stringify({
     timezone: "Asia/Kolkata", github: { owner: "acme", accounts: ["acme"] }, paths: { projects: dir.projects, data: dir.data, usageCli: `${BIN}/usage.js` },
-    scout: { enabled: false }, safety: { preset: "balanced", rules: {}, classifier: "none", unsure: "allow" },
+    coach: { enabled: false }, safety: { preset: "balanced", rules: {}, classifier: "none", unsure: "allow" },
     ...o.config,
   }))
   writeFileSync(`${root}/secrets.env`, "")

@@ -6,8 +6,9 @@ import { randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 import { config, configDir, type Config } from "./config.ts"
-import { DATA, type DB } from "./db.ts"
-import { countBucket, Event, FEATURES, ROLES, type StatsEvent } from "./stats-schema.ts"
+import { DATA, kvGet, kvSet, timeline, type DB } from "./db.ts"
+import { findingsWindow, findingSplit } from "./findings.ts"
+import { CHAT_KINDS, COMMANDS, CONNECTORS, countBucket, DASH_ACTIONS, Event, FAIL_REASONS, FEATURES, GATE_CATEGORIES, HEALTH_CHECKS, MODEL_TIERS, PAGES, PROVIDER_IDS, ROLES, SETUP_CAUSES, STAGES, type StatsEvent } from "./stats-schema.ts"
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
 const DAY_MS = 86_400_000
@@ -27,8 +28,6 @@ const cfgOf = (o: Opts) => o.cfg ?? config().stats
 const envOf = (o: Opts) => o.env ?? process.env
 const dataDir = (o: Opts) => o.dataDir ?? DATA
 const dayOf = (o: Opts) => new Date(o.now ?? Date.now()).toISOString().slice(0, 10)
-const kvGet = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-const kvSet = (db: DB, k: string, v: string) => void db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
 
 /** Why stats are off no matter what the config says, or undefined. */
 export function forcedOff(env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -100,6 +99,26 @@ export function noteUse(db: DB | undefined, name: string, now = Date.now()): voi
   try { if (db) kvSet(db, `stats:use:${name}`, String(now)) } catch {}
 }
 
+/** Local note that something happened (a list of times in the local database, newest 50; nothing leaves the machine unless usage stats are on). */
+export function noteEvent(db: DB | undefined, name: string, now = Date.now()): void {
+  try { if (db) kvSet(db, `stats:ev:${name}`, JSON.stringify([...eventTimes(db, name), now].slice(-50))) } catch {}
+}
+const eventTimes = (db: DB, name: string): number[] => { try { return JSON.parse(kvGet(db, `stats:ev:${name}`) ?? "[]") as number[] } catch { return [] } }
+/** A retried ticket: a count, and the ticket number kept locally so the heartbeat can say whether it shipped. Only a count and a yes/no leave the machine. */
+export function noteRetry(db: DB | undefined, id: number, now = Date.now()): void {
+  noteEvent(db, "retry", now)
+  try { if (db) kvSet(db, `stats:retried:${id}`, String(now)) } catch {}
+}
+/** An experiment that ended: kept locally (its name never leaves the machine) so the heartbeat can count how it ended. The first ending stays; only a promotion replaces it. */
+export function noteExpEnd(db: DB | undefined, name: string, how: "promoted" | "stopped_early" | "out_of_tickets", arm?: string, now = Date.now()): void {
+  try {
+    if (!db) return
+    const k = `stats:expend:${name}`, have = kvGet(db, k)
+    if (!have || how === "promoted") kvSet(db, k, JSON.stringify({ at: now, how, arm }))
+  } catch {}
+}
+const eventsSince = (db: DB, name: string, since: number) => eventTimes(db, name).filter((t) => t >= since).length
+
 // ---- the daily heartbeat and the funnel milestones ------------------------------------------------------------------------------
 
 const MILESTONES: [StatsEvent["name"], string][] = [
@@ -110,10 +129,55 @@ const MILESTONES: [StatsEvent["name"], string][] = [
 const used = (db: DB, name: string, now: number) => Number(kvGet(db, `stats:use:${name}`) ?? 0) > now - DAY_MS
 const tens = (n: number) => Math.max(0, Math.min(100, Math.floor(n / 10) * 10))
 
+/** A failure note sorted into one of a fixed list. Only the label leaves the machine, never the note. */
+export function failReason(note: string | null): (typeof FAIL_REASONS)[number] {
+  const t = (note ?? "").toLowerCase()
+  if (/\bconflicts?\b/.test(t)) return "conflict"
+  if (/\bquota\b|\b(usage|rate) limit\b|\bcredits?\b/.test(t)) return "quota"
+  if (/\btime ?outs?\b|\btimed out\b|\bcap\b/.test(t)) return "timeout"
+  if (/\brounds?\b|\bsent back\b|\breview\b/.test(t)) return "review_rounds"
+  if (/\b(verify|verification|tests?|checks?|build)\b/.test(t)) return "verify_failed"
+  return "other"
+}
+
+export const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
+export const range = (x: number, cuts: number[], labels: string[]) => labels[cuts.findIndex((c) => x < c) < 0 ? cuts.length : cuts.findIndex((c) => x < c)]
+/** "claude-sonnet-4-5" -> "sonnet". Only the tier leaves the machine, never the model name. */
+export const modelTier = (m: string | null | undefined): (typeof MODEL_TIERS)[number] => (MODEL_TIERS.find((t) => t !== "other" && (m ?? "").toLowerCase().includes(t)) ?? "other")
+
+/** Cost, speed and sizing of the last 7 days as ranges and fixed labels. Reads numbers and timestamps only: no title, note, path or model name goes into the result. */
+async function costSpeedProps(db: DB, wk: string, wkMs: number): Promise<Props> {
+  const { ticketUsd } = await import("./savings.ts"), { BUILDER_KINDS, REVIEW_KINDS } = await import("./spend.ts")
+  const out: Props = {}
+  const shipped = db.prepare("SELECT id, created_at, updated_at FROM tickets WHERE status='shipped' AND onto IS NULL AND updated_at>=? ORDER BY id DESC LIMIT 200").all(wk) as { id: number; created_at: string; updated_at: string }[]
+  const usd = shipped.map((t) => ticketUsd(db, t.id)).filter((x) => x > 0)
+  if (usd.length) out.cost_per_ticket = range(median(usd), [1, 3, 10], ["<1", "1-3", "3-10", "10+"])
+  const toPr: number[] = [], stage: Record<string, number> = {}
+  for (const t of shipped) {
+    const steps = timeline(db, t.id), first = steps.find((s) => REVIEW_KINDS.includes(s.kind)), last = steps.at(-1)
+    if (first) toPr.push(Math.max(0, Date.parse(first.at) - Date.parse(t.created_at)))
+    for (const s of steps) { const k = BUILDER_KINDS.includes(s.kind) ? "build" : s.kind === "verify" ? "verify" : REVIEW_KINDS.includes(s.kind) ? "review" : ""; if (k) stage[k] = (stage[k] ?? 0) + (s.ms ?? 0) }
+    if (last) stage.merge = (stage.merge ?? 0) + Math.max(0, Date.parse(t.updated_at) - Date.parse(last.at))
+  }
+  if (toPr.length) out.time_to_pr = range(median(toPr) / 3_600_000, [1, 4, 24], ["<1h", "1-4h", "4-24h", "24h+"])
+  const slow = STAGES.filter((k) => stage[k] > 0).sort((a, b) => stage[b] - stage[a])[0]
+  if (slow) out.slowest_stage = slow
+  const picks = (db.prepare("SELECT k.v v, t.status st FROM kv k JOIN tickets t ON k.k = 'modelpick:' || t.id WHERE t.updated_at>=?").all(wk) as { v: string; st: string }[]).flatMap((r) => { try { return [{ ...(JSON.parse(r.v) as { model?: string; from?: string }), st: r.st }] } catch { return [] } })
+  const tiers = byTier(picks.map((p) => modelTier(p.model)))
+  if (Object.keys(tiers).length) out.model_picks = tiers
+  const done = picks.filter((p) => p.st === "shipped")
+  if (done.length) { const pct = Math.round((100 * done.filter((p) => !p.from).length) / done.length); out.model_cheaper_enough = pct === 0 ? "0" : pct < 50 ? "<50" : pct < 90 ? "50-89" : "90+" }
+  const made = (db.prepare("SELECT COUNT(*) n FROM tickets WHERE created_at>=? AND onto IS NULL").get(wk) as { n: number }).n
+  if (made) { const pct = Math.round((100 * Math.min(made, eventsSince(db, "size_wrong", wkMs))) / made); out.size_wrong = pct === 0 ? "0" : pct < 25 ? "<25" : pct <= 50 ? "25-50" : "50+" }
+  out.pace_holds = countBucket(eventsSince(db, "pace_hold", wkMs))
+  return out
+}
+const byTier = (tiers: string[]) => Object.fromEntries(MODEL_TIERS.map((t) => [t, tiers.filter((x) => x === t).length] as const).filter(([, c]) => c > 0).map(([t, c]) => [t, countBucket(c)]))
+
 export async function heartbeatProps(db: DB, o: Opts = {}): Promise<Props> {
   const now = o.now ?? Date.now(), cfg = config(), since = new Date(now - DAY_MS).toISOString(), wk = new Date(now - 7 * DAY_MS).toISOString()
   const n = (sql: string, ...a: unknown[]) => (db.prepare(sql).get(...a) as { n: number }).n
-  const { loadProjects } = await import("./lib.ts"), { paused } = await import("./pause.ts"), { chatOn: discordOn } = await import("./chat/platform.ts")
+  const { loadProjects } = await import("./lib.ts"), { paused } = await import("./pause.ts"), { chatOn: discordOn, chatPrefix } = await import("./chat/platform.ts")
   const projects = Object.keys(loadProjects()).length
   const planUsd = cfg.billing?.planUsd
   const prs = n("SELECT COUNT(DISTINCT repo || '#' || pr) n FROM reviews WHERE verdict != 'running' AND at>=?", wk)
@@ -126,13 +190,81 @@ export async function heartbeatProps(db: DB, o: Opts = {}): Promise<Props> {
   const day = new Date(now).toISOString().slice(0, 10), yday = new Date(now - DAY_MS).toISOString().slice(0, 10)
   const features: Record<string, boolean> = Object.fromEntries(FEATURES.map((f) => [f, used(db, f, now)]))
   features.brief_sent = !!(kvGet(db, `brief:sent:${day}`) ?? kvGet(db, `brief:sent:${yday}`))
+  const cnt = (sql: string, ...a: unknown[]) => countBucket(n(sql, ...a))
+  const outcome = (st: string) => cnt("SELECT COUNT(*) n FROM tickets WHERE status=? AND updated_at>=?", st, wk)
+  const failReasons: Record<string, string> = {}
+  const tally: Record<string, number> = {}
+  for (const r of db.prepare("SELECT note FROM tickets WHERE status IN ('failed','waiting') AND updated_at>=?").all(wk) as { note: string | null }[]) { const k = failReason(r.note); tally[k] = (tally[k] ?? 0) + 1 }
+  for (const [k, v] of Object.entries(tally)) failReasons[k] = countBucket(v)
+  const per = (db.prepare("SELECT COUNT(*) c FROM reviews WHERE verdict != 'running' AND at>=? GROUP BY repo, pr").all(wk) as { c: number }[]).map((r) => r.c).sort((a, b) => a - b)
+  const typical = per.length ? per[Math.floor(per.length / 2)] : 0
+  const first = db.prepare("SELECT MIN(created_at) t FROM tickets").get() as { t: string | null }
+  const merged = db.prepare("SELECT MIN(updated_at) t FROM tickets WHERE status='shipped' AND onto IS NULL").get() as { t: string | null }
+  // updated_at moves when a merged ticket is edited later, so the merge time is frozen the first time a merge is seen (a day's resolution, which is all the ranges need).
+  if (merged.t && !kvGet(db, "stats:merge_seen")) kvSet(db, "stats:merge_seen", merged.t)
+  const mergeAt = kvGet(db, "stats:merge_seen")
+  const gap = first.t && mergeAt ? (Date.parse(mergeAt) - Date.parse(first.t)) / DAY_MS : null
+  // Days since the first usage report, kept in the local database (a file's birth time is not reported on every Linux filesystem).
+  if (!kvGet(db, "stats:since")) kvSet(db, "stats:since", String(now))
+  const age = (now - Number(kvGet(db, "stats:since"))) / DAY_MS
+  const wkMs = now - 7 * DAY_MS, wkIso = wk // gate_events.at is epoch ms, the other tables ISO text
+  // Only counts and fixed labels below: no ticket title, note, path or repo name is read into the payload.
+  const ver = db.prepare("SELECT COUNT(*) runs, COALESCE(SUM(ok=0), 0) bad, COALESCE(SUM(ok=1 AND output LIKE '%also fail on origin/%'), 0) onMain FROM steps WHERE kind='verify' AND at>=?").get(wkIso) as { runs: number; bad: number; onMain: number }
+  const vShare = ver.runs ? Math.round((100 * ver.bad) / ver.runs) : 0
+  const projs = Object.values(loadProjects()), tested = projs.filter((p) => !/^(true|:)?$/.test(p.verify.trim())).length
+  const covered = projs.length ? Math.round((100 * tested) / projs.length) : 0
+  const stuckAt = new Date(now - DAY_MS).toISOString()
+  const blockedTwice = (db.prepare("SELECT v FROM kv WHERE k LIKE 'blocked:%'").all() as { v: string }[]).filter((r) => { try { return (JSON.parse(r.v) as { n: number }).n >= 2 } catch { return false } }).length
+  const byLabel = (labels: readonly string[], count: (l: string) => number) => Object.fromEntries(labels.map((l) => [l, count(l)] as const).filter(([, c]) => c > 0).map(([l, c]) => [l, countBucket(c)]))
+  const gateBlocks = byLabel(GATE_CATEGORIES, (g) => n("SELECT COUNT(*) n FROM gate_events WHERE outcome='block' AND gate=? AND at>=?", g, wkMs))
+  const setupCauses = byLabel(SETUP_CAUSES, (c) => eventsSince(db, `setup:${c}`, wkMs))
+  const nth = (sql: string) => countBucket(n(sql, wkIso))
+  const split = findingSplit(findingsWindow(db, wkIso))
+  // Feature use: names from fixed lists and counts. Nothing here reads front desk, privacy or sandbox settings, and no free text is read into the payload.
+  const rolesOn = [cfg.coach?.skills === true && "scout", (cfg.coach?.enabled ?? !!kvGet(db, "scout:last")) && "coach", !!db.prepare("SELECT 1 FROM kv WHERE k LIKE 'brief:sent:%' AND k>=?").get(`brief:sent:${wk.slice(0, 10)}`) && "cos", cfg.lessons?.enabled === true && "lessons", cfg.standup?.voice === true && "standup"].filter((r): r is (typeof import("./stats-schema.ts").ROLES_ON)[number] => !!r)
+  const chatKinds = CHAT_KINDS.filter((k) => cfg.chat?.[k] === true)
+  const providerOn = cfg.providers?.enabled ? PROVIDER_IDS.filter((p) => cfg.providers?.providers?.[p]?.enabled !== false && cfg.providers?.providers?.[p]) : []
+  const connectors = CONNECTORS.filter((c) => (c === "mcp" ? features.mcp_stdio || features.mcp_http : c === "discord" || c === "slack" || c === "telegram" ? discordOn() && chatPrefix() === c : cfg.review?.provider !== undefined && cfg.review.provider !== "local" && cfg.review.external === c))
+  const pairOf = (a: string, ca: number, b: string, cb: number) => (ca || cb ? { [a]: countBucket(ca), [b]: countBucket(cb) } : undefined)
+  let failing: string[] = []
+  try { failing = (JSON.parse(kvGet(db, "health:pipeline") ?? "{}") as { checks?: { check: string; ok: boolean }[] }).checks?.filter((h) => !h.ok).map((h) => h.check.replace(/[ .]/g, "_")) ?? [] } catch {}
+  const retried = (db.prepare("SELECT k, v FROM kv WHERE k LIKE 'stats:retried:%'").all() as { k: string; v: string }[]).filter((r) => Number(r.v) >= wkMs).map((r) => Number(r.k.slice("stats:retried:".length)))
+  const retryShipped = retried.filter((id) => (db.prepare("SELECT status FROM tickets WHERE id=?").get(id) as { status: string } | undefined)?.status === "shipped").length
+  const retry = pairOf("used", eventsSince(db, "retry", wkMs), "shipped", retryShipped)
+  const update = pairOf("ok", eventsSince(db, "update_ok", wkMs), "failed", eventsSince(db, "update_fail", wkMs))
+  const migrate = pairOf("ok", eventsSince(db, "migrate_ok", wkMs), "failed", eventsSince(db, "migrate_fail", wkMs))
+  const dashActions = byLabel(DASH_ACTIONS, (a) => eventsSince(db, `dash:${a}`, wkMs))
+  const speed = await costSpeedProps(db, wkIso, wkMs)
+  const experiments = await (await import("./stats-experiments.ts")).experimentProps(db, cfg, wkMs)
   return {
+    ...experiments,
+    roles_on: rolesOn, chat_kinds: chatKinds, taps_answered: countBucket(eventsSince(db, "tap", wkMs)), providers: providerOn, connectors,
+    ...(update ? { update } : {}), ...(migrate ? { migrate } : {}), health_fails: HEALTH_CHECKS.filter((h) => failing.includes(h)), ...(retry ? { retry } : {}),
+    ...(Object.keys(dashActions).length ? { dashboard_actions: dashActions } : {}),
+    ...speed,
+    ...(ver.runs ? { verify_failed: vShare === 0 ? "0" : vShare < 25 ? "<25" : vShare <= 50 ? "25-50" : "50+", verify_main_broken: countBucket(ver.onMain) } : {}),
+    ...(projs.length ? { test_coverage: covered === 0 ? "0" : covered < 50 ? "<50" : covered < 100 ? "50-99" : "100" } : {}),
+    conflicts: nth("SELECT COUNT(*) n FROM tickets WHERE onto IS NOT NULL AND title LIKE 'Resolve merge conflicts%' AND created_at>=?"),
+    stuck: countBucket(n("SELECT COUNT(*) n FROM tickets WHERE status='fixing' AND dup_of IS NULL AND updated_at<?", stuckAt)),
+    blocked_twice: countBucket(blockedTwice),
+    ...(Object.keys(setupCauses).length ? { setup_causes: setupCauses } : {}), setup_auto_fixed: countBucket(eventsSince(db, "setup_fixed", wkMs)),
+    findings: { applied: countBucket(split.fixed), dismissed: countBucket(split.dismissed), missed: nth("SELECT COUNT(*) n FROM misses WHERE state!='dropped' AND at>=?") },
+    ...(Object.keys(gateBlocks).length ? { gate_blocks: gateBlocks } : {}), gate_overrides: countBucket(n("SELECT COUNT(*) n FROM gate_events WHERE outcome='excused' AND reason='owner allowed once' AND at>=?", wkMs)),
+    outcomes: { shipped: outcome("shipped"), failed: outcome("failed"), declined: outcome("declined"), waiting: outcome("waiting") },
+    ...(Object.keys(failReasons).length ? { fail_reasons: failReasons } : {}),
+    review_rounds: per.length ? (typical <= 1 ? "1" : typical === 2 ? "2" : "3+") : "none",
+    first_merge_days: gap === null ? "never" : gap < 1 ? "same_day" : gap < 7 ? "within_week" : "later",
+    install_age_days: age < 1 ? "0" : age < 7 ? "1-6" : age < 30 ? "7-29" : "30+",
+    install_method: ROOT.includes("/node_modules/") ? "npm" : "git",
+    ...(cfg.mergeChecks ? { merge_checks: cfg.mergeChecks } : {}), ...(cfg.safety.deploy ? { deploy_mode: cfg.safety.deploy } : {}),
+    billing: cfg.billing?.mode ?? "plan", chat_backend: discordOn() ? chatPrefix() : "terminal",
+    commands: COMMANDS.filter((c) => used(db, `cmd:${c}`, now)), pages: PAGES.filter((p) => used(db, `page:${p}`, now)),
     plan: cfg.billing?.mode === "apiKey" ? "api" : planUsd === 20 ? "pro" : planUsd === 100 ? "max" : planUsd === 200 ? "max20" : "unknown",
     projects: projects === 0 ? "0" : projects === 1 ? "1" : projects <= 3 ? "2-3" : "4+",
     shipped: countBucket(n("SELECT COUNT(*) n FROM tickets WHERE status='shipped' AND onto IS NULL AND updated_at>=?", since)),
     sent_back: share === 0 ? "0" : share < 25 ? "<25" : share <= 50 ? "25-50" : "50+",
     safety: cfg.safety.preset, review_auto: (cfg.review?.auto as string | undefined) ?? "off", merges_paused: !!paused(db, { kind: "merges" }),
-    chat: discordOn() ? "discord" : "terminal", week_cap: tens(cfg.pacing?.weekCap ?? 95),
+    chat: discordOn() ? "discord" : "terminal", week_cap: tens(cfg.pacing?.weekCap ?? 50),
     ...(last ? { week_used: tens(last.week) } : {}), features, roles,
   }
 }

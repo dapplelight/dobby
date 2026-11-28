@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in Dobby does not work, or does something you did not expect
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Before you post, read every box and remove anything private: company or client names, repo names you do not want public, file paths with your user name, tokens, keys, email addresses. Write `<removed>` in their place. Nothing is sent for you.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you type, what did you expect, and what did you get instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      description: The smallest list of steps that shows the problem.
+    validations:
+      required: false
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `dobby doctor`
+      render: text
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Dobby version
+      description: "Run `dobby --version`."
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and Node version
+      placeholder: "macOS 15, Node 24.1"
+    validations:
+      required: true

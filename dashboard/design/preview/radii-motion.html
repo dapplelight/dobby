@@ -1,0 +1,15 @@
+<!-- @dsCard group="Spacing" -->
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dobby · Radii, elevation and motion</title>
+<link rel="stylesheet" href="dobby.css">
+</head>
+<body>
+<h1 class="card-title">Radii, elevation and motion</h1>
+<p class="card-sub">Radius 6 / 8 / 12, pills only for small controls. Elevation is declared once: a hairline for panels, one soft shadow for overlays. Motion is 120 or 200 ms ease-out; nothing loops.</p>
+<div class="line" style="align-items:flex-end"><div><div style="width:96px;height:64px;background:var(--bg-elevated);border-radius:var(--dobby-radius-sm)"></div><p class="note" style="margin:6px 0 0">sm · 6px</p></div><div><div style="width:96px;height:64px;background:var(--bg-elevated);border-radius:var(--dobby-radius-md)"></div><p class="note" style="margin:6px 0 0">md · 8px</p></div><div><div style="width:96px;height:64px;background:var(--bg-elevated);border-radius:var(--dobby-radius-xl)"></div><p class="note" style="margin:6px 0 0">xl · 12px</p></div><div><div style="width:96px;height:64px;background:var(--bg-elevated);border-radius:var(--dobby-radius-full)"></div><p class="note" style="margin:6px 0 0">full · 9999px</p></div></div><div class="line" style="margin-top:28px"><div class="panel" style="width:200px"><p class="t-meta" style="margin:0">Panel: hairline</p></div><div class="overlay" style="width:200px;padding:20px"><p class="t-meta" style="margin:0">Overlay: one shadow</p></div></div><p class="t-meta" style="margin-top:28px">fast <span class="mono">120 ms</span> · base <span class="mono">200 ms</span> · ease <span class="mono">cubic-bezier(0.2, 0.8, 0.2, 1)</span></p>
+</body>
+</html>

@@ -1,0 +1,1 @@
+manual/agent-setup.md

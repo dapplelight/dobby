@@ -272,7 +272,7 @@ test("on Slack: the status board, review and deploy cards use slack:msg keys and
   const { updateBoard } = await import("../src/view.ts")
   const { realSettle } = await import("../src/graphs/review.ts")
   const { chatPrefix } = await import("../src/chat/platform.ts")
-  setConfig({ ...config(), chat: { platform: "slack" } })
+  setConfig({ ...config(), chat: { ...config().chat, platform: "slack" } }) // the owner's chat choices (the status board) on Slack
   const urls: string[] = [], real = globalThis.fetch
   const f = (async (url: URL, init: RequestInit) => { urls.push(`${url} ${JSON.stringify(init.headers)}`); return new Response(JSON.stringify({ ok: true, ts: "5.5", channel: "C1" })) }) as unknown as typeof fetch
   globalThis.fetch = f

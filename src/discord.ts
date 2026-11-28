@@ -4,30 +4,37 @@
 // Only #needs-you is meant to ping the owner (it @mentions them); the owner mutes the rest.
 import type { DB } from "./db.ts"
 import { open } from "./db.ts"
-import { readSecrets, redact, shortTitle, silentAt, type Buttons } from "./notify.ts"
+import { readSecrets, redact, silentAt, type Buttons } from "./notify.ts"
+import { chatTitle } from "./chat/messages.ts"
 import { getTicket, ideaTitle, short } from "./lib.ts"
+import { findingById } from "./findings.ts"
 import { config, zoned } from "./config.ts"
 import { cut, kv, setKv, type Event, type Owned, type Rich, type Step } from "./chat/common.ts"
-export { detailsBlock, kv, plainGh, setKv, stepLine, type Event, type Owned, type Rich, type Step } from "./chat/common.ts"
+export { detailsBlock, kv, plainGh, setKv, statusLine, type Event, type Owned, type Rich, type Step } from "./chat/common.ts"
 
 const API = "https://discord.com/api/v10"
 // Static layout (owner, 17 Oct): HQ + one category per app; a channel only where something posts today.
 // The apps, HQ channels and extra channels come from config (discord.*); the defaults are the owner's layout.
-export const APPS: Record<string, { label: string; ideas: boolean }> = config().discord.apps
-export const LAYOUT: { category: string; channels: string[] }[] = [
+// Read from the config each time (layout(), channels(), topics()): a project added while Dobby runs gets its channels without a restart.
+// APPS, LAYOUT, CHANNELS and TOPICS are the same at load time, for callers that only read them once.
+export const layout = (apps: Record<string, { label: string; ideas: boolean }> = config().discord.apps): { category: string; channels: string[] }[] => [
   { category: "📌 HQ", channels: config().discord.hq },
-  ...Object.entries(APPS).map(([app, a]) => ({ category: a.label, channels: [`${app}-tickets`, `${app}-releases`, ...(a.ideas ? [`${app}-ideas`] : []), ...(config().discord.extraChannels[app] ?? [])] })),
+  ...Object.entries(apps).map(([app, a]) => ({ category: a.label, channels: [`${app}-tickets`, `${app}-releases`, ...(a.ideas ? [`${app}-ideas`] : []), ...(config().discord.extraChannels[app] ?? [])] })),
 ]
-export const CHANNELS = LAYOUT.flatMap((c) => c.channels)
-export const TOPICS: Record<string, string> = {
+export const channels = () => layout().flatMap((c) => c.channels)
+export const topics = (apps: Record<string, unknown> = config().discord.apps): Record<string, string> => ({
   "needs-you": "Only channel that pings you: approvals, failures, sends", "daily-update": "Chief of Staff: morning and evening update, all apps",
-  "system-status": "Site Reliability: background jobs, disk, Dobby's self-fixes", assistant: "Talk to the Assistant (reads Gmail, Calendar, Drive; sends only on your tap)",
-  ...Object.fromEntries(Object.keys(APPS).flatMap((a) => [
+  "system-status": "Site Reliability: background jobs, disk, crashes, Dobby's self-fixes", assistant: "Talk to the Assistant (reads Gmail, Calendar, Drive; sends only on your tap)",
+  ...Object.fromEntries(Object.keys(apps).flatMap((a) => [
     [`${a}-tickets`, "One thread per ticket: Engineer, Tester, Code Reviewer, merge"],
     [`${a}-releases`, "What merged and what went live, in plain words"],
     [`${a}-ideas`, a === "dobby" ? "Trainer, nightly: better skills per role + retro fixes. 👍 = install / queue, 👎 = drop" : "Idea cards. 👍 = queue it, 👎 = drop it"],
   ])),
-}
+})
+export const APPS: Record<string, { label: string; ideas: boolean }> = config().discord.apps
+export const LAYOUT = layout(APPS)
+export const CHANNELS = LAYOUT.flatMap((c) => c.channels)
+export const TOPICS = topics(APPS)
 // Old flat channels (before 17 Oct) renamed in place so ticket threads keep their history.
 // Plain names (owner, 17 Oct): job titles people know, channels that say what's in them.
 const RENAMED: Record<string, string> = {
@@ -52,7 +59,7 @@ const FIXED: Record<string, [string, string]> = {
   brief: ["daily-update", "Chief of Staff"], health: ["system-status", "Site Reliability"], ask: ["assistant", "Assistant"], team: ["daily-update", "Chief of Staff"],
 }
 // a project without channels of its own posts to #system-status: #daily-update stays the brief and the digest
-const projectChannel = (p: string, kind = "tickets") => (CHANNELS.includes(`${p}-${kind}`) ? `${p}-${kind}` : "system-status")
+const projectChannel = (p: string, kind = "tickets") => (channels().includes(`${p}-${kind}`) ? `${p}-${kind}` : "system-status")
 const lead = (p: string) => `Engineering Manager · ${p}`
 
 export function route(e: Event): Route {
@@ -63,7 +70,7 @@ export function route(e: Event): Route {
   if (e.kind === "ticket" && e.step === "merged") return { channel: projectChannel(e.project, "releases"), as: `Engineer · ${e.project}` } // the releases feed, not the thread
   if (e.kind === "ticket") {
     const as = e.step === "picked" ? lead(e.project) : e.step === "design" ? `Designer · ${e.project}` : e.step === "check" ? `Tester · ${e.project}` : `Engineer · ${e.project}`
-    return { channel: projectChannel(e.project), as, thread: e.ticket, threadName: `${shortTitle(e.title).slice(0, 90)} · #${e.ticket}` }
+    return { channel: projectChannel(e.project), as, thread: e.ticket, threadName: chatTitle(e.project, e.title).slice(0, 100) } // words, not a ticket number
   }
   const [channel, as] = FIXED[e.kind]
   return { channel, as }
@@ -81,7 +88,7 @@ export const avatar = (name: string) => `https://cdn.jsdelivr.net/gh/jdecked/twe
 export async function api<T = any>(token: string | null, method: string, path: string, body?: unknown, fetcher: typeof fetch = fetch): Promise<T> {
   for (let i = 0; ; i++) {
     const res = await fetcher(`${API}${path}`, {
-      method, body: body === undefined ? undefined : redact(JSON.stringify(body)), signal: AbortSignal.timeout(15_000),
+      method, body: body === undefined ? undefined : redact(JSON.stringify(body)), signal: AbortSignal.timeout((config().discord.timeoutSec ?? 15) * 1000),
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bot ${token}` } : {}) },
     })
     if (res.status === 429 && i < 2) {
@@ -113,23 +120,33 @@ export function chunks(s: string, max: number): string[] {
   }
   return [...out, cur]
 }
-const style = (data: string) => (/^(stuck)?(decline|discard|dropidea)/.test(data) ? 4 : /^(approve|send|reviewaccept|buildidea)/.test(data) ? 3 : 2) // red, green, grey
+const style = (data: string) => (/^(stuck)?(decline|discard|dropidea)/.test(data) ? 4 : /^(approve|send|reviewaccept|gateallow|buildidea)/.test(data) ? 3 : 2) // red, green, grey
 // url = a link button (style 5): opens the page, sends nothing back
-const components = (buttons?: Buttons) => buttons?.length
-  ? [{ type: 1, components: buttons.map((b) => (b.url ? { type: 2, style: 5, label: b.text.slice(0, 80), url: b.url } : { type: 2, style: style(b.data), label: b.text.slice(0, 80), custom_id: b.data.slice(0, 100) })) }]
-  : []
+// Discord caps a row at 5 buttons: a button's `row` picks its row (default 0), and a row of more than 5 wraps.
+const components = (buttons?: Buttons) => {
+  const rows = new Map<number, NonNullable<Buttons>>()
+  for (const b of buttons ?? []) rows.set(b.row ?? 0, [...(rows.get(b.row ?? 0) ?? []), b])
+  return [...rows].sort((a, b) => a[0] - b[0]).flatMap(([, bs]) => Array.from({ length: Math.ceil(bs.length / 5) }, (_, i) => bs.slice(i * 5, i * 5 + 5)))
+    .map((bs) => ({ type: 1, components: bs.map((b) => (b.url ? { type: 2, style: 5, label: b.text.slice(0, 80), url: b.url } : { type: 2, style: style(b.data), label: b.text.slice(0, 80), custom_id: b.data.slice(0, 100) })) }))
+}
 
 /** Post as a team member. A ticket's first post starts its thread; the rest go inside it. Returns the message id. */
 export async function post(db: DB, e: Event, text: string, buttons?: Buttons, fetcher: typeof fetch = fetch): Promise<string> {
-  const r = route(e)
+  let r = route(e)
+  // a channel the config names but setup has not made yet (a project just added): #system-status, not a lost post
+  if (!kv(db, `discord:wh:${r.channel}`) && kv(db, "discord:wh:system-status")) r = { channel: "system-status", as: r.as }
   const wh = kv(db, `discord:wh:${r.channel}`)
   if (!wh) throw new Error(`no webhook for #${r.channel}: run dobby discord setup`)
   const owner = r.channel === "needs-you" ? kv(db, "discord:owner") : undefined
   const thread = r.thread ? kv(db, `discord:thread:${r.thread}`) : undefined
   // Over Discord's 2000 limit: earlier parts go first as plain posts, the last part carries the buttons (no more "…" mid-sentence).
   const parts = chunks(`${owner ? `<@${owner}> ` : ""}${text}`, 1990)
+  // an error after something already went out says so (`reached`): the caller must not send the whole text again (a duplicate, and another ping)
+  let reached = false
+  try {
   for (const part of parts.slice(0, -1)) {
     await api(null, "POST", `/webhooks/${wh}?wait=true${thread ? `&thread_id=${thread}` : ""}`, { content: part, username: r.as, avatar_url: avatar(r.as), allowed_mentions: { parse: [], users: owner ? [owner] : [] }, flags: (silentAt(zoned().getUTCHours()) ? 4096 : 0) | (e.kind === "brief" ? 4 : 0) }, fetcher)
+    reached = true
   }
   text = parts.at(-1)!
   const msg = await api<{ id: string; channel_id: string }>(null, "POST", `/webhooks/${wh}?wait=true&with_components=true${thread ? `&thread_id=${thread}` : ""}`, {
@@ -139,12 +156,16 @@ export async function post(db: DB, e: Event, text: string, buttons?: Buttons, fe
     flags: (silentAt(zoned().getUTCHours()) ? 4096 : 0) | (e.kind === "brief" ? 4 : 0), // SUPPRESS_NOTIFICATIONS in quiet hours; SUPPRESS_EMBEDS: six PR links must not unfurl
     components: buttons?.length ? components(buttons) : undefined,
   }, fetcher)
+  reached = true
   if (r.thread && !thread) {
     // ponytail: threads auto-archive after 7 days; a post via thread_id reopens them. Ticket threads older than that just start fresh if Discord refuses.
     const t = await api<{ id: string }>(readSecrets().DISCORD_BOT_TOKEN, "POST", `/channels/${msg.channel_id}/messages/${msg.id}/threads`, { name: r.threadName, auto_archive_duration: 10080 }, fetcher)
     setKv(db, `discord:thread:${r.thread}`, t.id)
   }
   return msg.id
+  } catch (e) {
+    throw Object.assign(e as Error, { reached })
+  }
 }
 
 /** The Components V2 body: one Container, a TextDisplay per section with dividers between, a link button last. No `content` (V2 forbids it). */
@@ -184,8 +205,10 @@ export async function upsert(db: DB, key: string, e: Event, text: string, button
   if (id) {
     try {
       await edit(db, route(e).channel, id, text, buttons, fetcher)
+      db.prepare("DELETE FROM kv WHERE k=?").run(`discord:pending:${key}`)
       return id
     } catch (err) {
+      if (blip(err) && keepEdit(db, { kind: "upsert", key, e, text, buttons })) return id // 7 Nov: 159 edits lost to "fetch failed"; retried next tick
       if (!/ 404$/.test((err as Error).message)) throw err
     }
   }
@@ -220,8 +243,10 @@ export async function ticketStatus(db: DB, e: Extract<Event, { kind: "ticket" }>
   for (const th of id ? [undefined, thread] : []) {
     try {
       await edit(db, at, id!, line, undefined, fetcher, th)
+      db.prepare("DELETE FROM kv WHERE k=?").run(`discord:pending:ticket:${e.ticket}`)
       return setKv(db, `discord:status:${e.ticket}`, line)
     } catch (err) {
+      if (blip(err) && keepEdit(db, { kind: "status", key: `ticket:${e.ticket}`, e, text: line })) return
       if (!/ 404$/.test((err as Error).message)) throw err
     }
   }
@@ -294,7 +319,7 @@ function token() {
 }
 
 /** Idempotent: finds the one server, creates missing channels and one webhook each, saves the ids. */
-export async function setup(db: DB, fetcher: typeof fetch = fetch) {
+export async function setup(db: DB, fetcher: typeof fetch = fetch, apps = config().discord.apps) {
   const t = token()
   const call = <T = any>(m: string, p: string, b?: unknown) => api<T>(t, m, p, b, fetcher)
   const me = await call<{ id: string }>("GET", "/users/@me")
@@ -305,7 +330,8 @@ export async function setup(db: DB, fetcher: typeof fetch = fetch) {
   setKv(db, "discord:owner", guild.owner_id)
   const existing = await call<{ id: string; name: string; type: number; parent_id?: string | null }[]>("GET", `/guilds/${guild.id}/channels`)
   const text = (name: string) => existing.find((c) => c.type === 0 && c.name === name)
-  for (const [i, group] of LAYOUT.entries()) {
+  const groups = layout(apps), names = new Set(groups.flatMap((g) => g.channels)), topic = topics(apps)
+  for (const [i, group] of groups.entries()) {
     const oldCat = existing.find((c) => c.type === 4 && c.name === RENAMED_CATEGORIES[group.category])
     if (oldCat && !existing.some((c) => c.type === 4 && c.name === group.category)) oldCat.name = (await call<{ name: string }>("PATCH", `/channels/${oldCat.id}`, { name: group.category })).name
     const cat = existing.find((c) => c.type === 4 && c.name === group.category) ?? (await call<{ id: string }>("POST", `/guilds/${guild.id}/channels`, { name: group.category, type: 4, position: i }))
@@ -314,19 +340,68 @@ export async function setup(db: DB, fetcher: typeof fetch = fetch) {
       const found = text(name) ?? (old ? text(old) : undefined)
       // existing channel: right name, topic and category (a rename keeps its threads); missing: create it there
       const ch = found
-        ? await call<{ id: string }>("PATCH", `/channels/${found.id}`, { name, topic: TOPICS[name], parent_id: cat.id })
-        : await call<{ id: string }>("POST", `/guilds/${guild.id}/channels`, { name, type: 0, topic: TOPICS[name], parent_id: cat.id })
+        ? await call<{ id: string }>("PATCH", `/channels/${found.id}`, { name, topic: topic[name], parent_id: cat.id })
+        : await call<{ id: string }>("POST", `/guilds/${guild.id}/channels`, { name, type: 0, topic: topic[name], parent_id: cat.id })
       await hook(name, ch.id)
     }
   }
+  // ids of channels the layout no longer has (old names, aliases, deleted channels): a stale id only gives 404s later
+  for (const { k } of db.prepare("SELECT k FROM kv WHERE k LIKE 'discord:ch:%' OR k LIKE 'discord:wh:%'").all() as { k: string }[])
+    if (!names.has(k.replace(/^discord:(ch|wh):/, ""))) db.prepare("DELETE FROM kv WHERE k=?").run(k)
   return guild.name
 
   async function hook(name: string, id: string) {
-    const hooks = await call<{ id: string; token?: string; user?: { id: string } }[]>("GET", `/channels/${id}/webhooks`)
-    const wh = hooks.find((h) => h.user?.id === me.id && h.token) ?? (await call<{ id: string; token: string }>("POST", `/channels/${id}/webhooks`, { name: "Dobby" }))
+    const hooks = await call<{ id: string; name?: string; token?: string; user?: { id: string } }[]>("GET", `/channels/${id}/webhooks`)
+    const wh = hooks.find((h) => h.user?.id === me.id && h.token) ?? (await call<{ id: string; name: string; token: string }>("POST", `/channels/${id}/webhooks`, { name: "Dobby" }))
+    // a webhook made under the old name: a message without a username shows it, so it is renamed (only ours: made by this bot)
+    if (wh.name && wh.name !== "Dobby") await call("PATCH", `/webhooks/${wh.id}`, { name: "Dobby" }).catch(() => {})
     setKv(db, `discord:ch:${name}`, id)
     setKv(db, `discord:wh:${name}`, `${wh.id}/${wh.token}`)
   }
+}
+
+/**
+ * Every project Dobby runs gets its channels (discord.selfHeal, default on; 11 Nov: a project added with `dobby init` never got any, so
+ * all its posts went to #system-status). One missing from discord.apps is added to the private config and setup runs for it.
+ * Returns the names added.
+ */
+export async function healApps(db: DB | null, projects: string[], save?: (apps: Record<string, { label: string; ideas: boolean }>) => void, set: typeof setup = setup): Promise<string[]> {
+  if (config().discord.selfHeal === false) return []
+  const apps = config().discord.apps, missing = projects.filter((p) => !apps[p])
+  if (!missing.length) return []
+  const next = { ...apps, ...Object.fromEntries(missing.map((p) => [p, { label: p.toUpperCase(), ideas: true }])) }
+  ;(save ?? ((a) => void import("./config-edit.ts").then((m) => m.configSetText({ key: "discord.apps", value: a }))))(next)
+  if (db) await set(db, fetch, next)
+  return missing
+}
+
+// ---- failed edits: kept and retried (discord.editRetries) -------------------------
+/** A network blip or a Discord 5xx (not a 4xx: that is our mistake or a deleted message). */
+const blip = (e: unknown) => !/ 4\d\d$/.test((e as Error).message)
+type Pending = { kind: "upsert"; key: string; e: Event; text: string; buttons?: Buttons; tries: number } | { kind: "status"; key: string; e: Extract<Event, { kind: "ticket" }>; text: string; tries: number }
+/** Keep the newest text of an edit that failed on a blip; the tries so far stay. False when retries are off. */
+type NoTries = { [K in Pending["kind"]]: Omit<Extract<Pending, { kind: K }>, "tries"> }[Pending["kind"]]
+function keepEdit(db: DB, p: NoTries): boolean {
+  if ((config().discord.editRetries ?? 5) <= 0) return false
+  const old = JSON.parse(kv(db, `discord:pending:${p.key}`) ?? "null") as Pending | null
+  setKv(db, `discord:pending:${p.key}`, JSON.stringify({ ...p, tries: old?.tries ?? 0 }))
+  return true
+}
+/** Each tick: send the kept edits again (latest text wins); one that keeps failing is dropped after discord.editRetries tries. Returns how many went through. */
+export async function retryEdits(db: DB, fetcher: typeof fetch = fetch): Promise<number> {
+  let sent = 0
+  const max = config().discord.editRetries ?? 5
+  for (const { k, v } of db.prepare("SELECT k, v FROM kv WHERE k LIKE 'discord:pending:%'").all() as { k: string; v: string }[]) {
+    const p = JSON.parse(v) as Pending
+    if (p.tries >= max) { db.prepare("DELETE FROM kv WHERE k=?").run(k); continue }
+    setKv(db, k, JSON.stringify({ ...p, tries: p.tries + 1 }))
+    try {
+      if (p.kind === "upsert") await upsert(db, p.key, p.e, p.text, p.buttons, fetcher)
+      else await ticketStatus(db, p.e, p.text, fetcher)
+    } catch {} // a 4xx: dropped once the tries run out
+    if (!kv(db, k)) sent++ // a success clears it; another blip keeps it (with this try counted)
+  }
+  return sent
 }
 
 // ---- gateway ----------------------------------------------------------------------
@@ -358,10 +433,18 @@ export function plainAck(db: DB | undefined, data: string): string {
     case "send": return "Sending the draft…"
     case "discard": return "Throwing the draft away…"
     case "reviewfix": return "An Engineer is fixing what the review found…"
+    case "reviewfixone": { // "reviewfixone <finding id> [<n>]": n is the number on the button
+      const [, fid, n] = d.split(/\s+/), f = db && Number(fid) ? findingById(db, Number(fid)) : undefined
+      return `Fixing ${n ? `comment ${n}` : "that comment"}${f ? ` on #${f.pr}` : ""}…`
+    }
     case "reviewaccept": return "Marking the review passed…"
+    case "gateallow": return "Letting it past the gate once…"
+    case "gatekeep": return "Keeping it blocked…"
+    case "watchrevert": return `Merging the revert for ${d.split(/\s+/)[1] ?? "it"}…`
+    case "watchkeep": return "Keeping it live…"
     case "deploynow": return `Deploying ${d.split(/\s+/)[1] ?? "it"}${/\bmigrate\b/.test(d) ? " with its migration" : ""}…`
     case "keepgoing": return `Builders keep going up to ${d.match(/(\d+)/)?.[1] ?? "more"}% of this window…`
-    case "undo-scout": return "Undoing that change…"
+    case "undo-scout": case "undo-coach": return "Undoing that change…"
     default: return "Working on it…"
   }
 }
@@ -393,7 +476,7 @@ const FATAL = [4004, 4010, 4011, 4012, 4013, 4014] // bad token, bad shard/inten
  * same ticket, PR or project ("approve 12" and "queue 12"; "reviewfix a/b 3"; "deploynow web"), one brainstorm thread, one idea
  * card, and the front desk (its history is one conversation). Different lanes run at once. DOBBY_LISTEN_SERIAL=1: one lane, as before.
  */
-const TYPED_ACTION = /^\s*(approve|decline|cancel|queue|reviewfix|reviewaccept|deploynow|scoutmerge|scoutreject|send|discard|buildidea|dropidea|undoidea|undo-scout)\s+\S/i
+const TYPED_ACTION = /^\s*(approve|decline|cancel|queue|reviewfix|reviewfixone|reviewaccept|gateallow|gatekeep|deploynow|watchrevert|watchkeep|scoutmerge|scoutreject|coachmerge|coachreject|send|discard|buildidea|dropidea|undoidea|undo-scout|undo-coach)\s+\S/i
 export function laneOf(o: Owned, env = process.env): string {
   if (env.DOBBY_LISTEN_SERIAL === "1") return "all"
   if (o.kind === "button") {

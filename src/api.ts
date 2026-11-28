@@ -1,18 +1,18 @@
-// Max plan API credits ($100/month, Claude API only; Claude Code and `claude -p` are NOT covered, owner 17 Oct).
+// Max plan API credits ($100/month by default, api.monthlyCredit). They cover the Messages API and `claude -p` run with the key and the
+// workspace header (checked 12 Nov; the 17 Oct note that `claude -p` is not covered was wrong). api.claudeKinds picks the claude() kinds that use them.
 // Tool-less text calls (brief, 3-bullet summaries, dedupe) go to the Messages API while credits last;
 // everything else, and every API failure, stays on `claude -p` and the plan.
 // Key: DOBBY_API_KEY in ~/.config/dobby/secrets.env. Never ANTHROPIC_API_KEY: that would move every `claude -p` off the plan.
-import type { DB } from "./db.ts"
+import { kvGet as get, kvSet as set, type DB } from "./db.ts"
 import { readSecrets } from "./notify.ts"
 import { config, zoned } from "./config.ts"
+import { price } from "./usage.ts"
+import { classifySetup, openCause, setupOn } from "./setup-failure.ts"
 
 const MODELS: Record<string, string> = { haiku: "claude-haiku-5-5", sonnet: "claude-sonnet-5-5", opus: "claude-opus-5-5" }
 const RETRY_MS = 24 * 3600_000 // after "credit balance too low", try the API again a day later: picks up the monthly refill by itself
 
 export type Mode = "auto" | "off"
-const get = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-const set = (db: DB, k: string, v: string | null) =>
-  v === null ? db.prepare("DELETE FROM kv WHERE k=?").run(k) : db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
 
 export const apiKey = () => (process.env.DOBBY_API_KEY ?? readSecrets().DOBBY_API_KEY ?? "").trim()
 
@@ -36,19 +36,33 @@ export async function probeKey(key: string, fetcher: typeof fetch = fetch, id?: 
 }
 
 /**
- * The router (owner, 17 Oct): two pools, the plan (weekly limit, lost if unused) and API credits (lost at month end).
+ * The credit month (api.creditRenewDay, default 1): the credits renew on that day of each month, or the month's last day when it is
+ * shorter (31 in a 30-day month = the 30th; February = the 28th or 29th). start/next are epoch ms at local midnight (the configured
+ * timezone); daysLeft counts today through the day before the next renewal (1 on the last day).
+ */
+export function creditMonth(now = Date.now(), renewDay = config().api?.creditRenewDay ?? 1) {
+  const d = zoned(now), off = d.getTime() - now, y = d.getUTCFullYear(), m = d.getUTCMonth()
+  const on = (yy: number, mm: number) => Date.UTC(yy, mm, Math.min(renewDay, new Date(Date.UTC(yy, mm + 1, 0)).getUTCDate()))
+  const today = Date.UTC(y, m, d.getUTCDate())
+  const [s, n] = today >= on(y, m) ? [on(y, m), on(y, m + 1)] : [on(y, m - 1), on(y, m)]
+  return { start: s - off, next: n - off, daysLeft: Math.round((n - today) / 86400_000) }
+}
+const staleMs = () => (config().pacing?.staleMinutes ?? 30) * 60_000 // as the builders' reader (lib usageStaleMs): older = no fresh reading
+
+/**
+ * The router (owner, 17 Oct): two pools, the plan (weekly limit, lost if unused) and API credits (lost when the credit month renews).
  * An eligible job goes to the credits only when that saves the plan or the credits: the weekly limit is ahead of pace
- * (more used than the share of the week gone), or it is the last 5 days of the credit month. Behind pace = the plan has
- * room that would go to waste, so the job stays on it. No reading yet = credits (as before).
- * ponytail: the credit month is the calendar month (IST); set it from the grant date if that differs.
+ * (more used than the share of the week gone), or it is the last api.lastDays (default 5) days of the credit month. Behind pace = the
+ * plan has room that would go to waste, so the job stays on it. No reading, or only a stale one = credits: a stale "behind pace" kept
+ * every call on the plan while the credits expired unused.
  */
 export function apiWanted(db: DB, now = Date.now()): { api: boolean; why: string } {
-  const d = zoned(now)
-  const daysLeft = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate() - d.getUTCDate() + 1
-  if (daysLeft <= 5) return { api: true, why: `last ${daysLeft} day(s) of the credit month` }
-  let t: { week: number; week_reset: number } | undefined
-  try { t = db.prepare("SELECT week, week_reset FROM usage_ticks ORDER BY at DESC LIMIT 1").get() as typeof t } catch {} // no usage table yet
+  const { daysLeft } = creditMonth(now)
+  if (daysLeft <= (config().api?.lastDays ?? 5)) return { api: true, why: `last ${daysLeft} day(s) of the credit month` }
+  let t: { at: number; week: number; week_reset: number } | undefined
+  try { t = db.prepare("SELECT at, week, week_reset FROM usage_ticks ORDER BY at DESC LIMIT 1").get() as typeof t } catch {} // no usage table yet
   if (!t?.week_reset) return { api: true, why: "no usage reading yet" }
+  if (now - t.at > staleMs()) return { api: true, why: `no fresh usage reading (the last is ${Math.round((now - t.at) / 3600_000)}h old)` }
   const pace = Math.round(100 * Math.min(1, Math.max(0, 1 - (t.week_reset - now) / (7 * 86400_000))))
   return t.week > pace ? { api: true, why: `weekly ${t.week}% is ahead of pace (${pace}%)` } : { api: false, why: `weekly ${t.week}% is behind pace (${pace}%): the plan has room` }
 }
@@ -81,6 +95,7 @@ export async function callApi(db: DB, model: string, prompt: string, fetcher: ty
       if (/credit balance/i.test(why)) {
         set(db, "api:paused_until", String(now + RETRY_MS))
         set(db, "api:last_empty", new Date(now).toISOString())
+        if (setupOn()) openCause(db, classifySetup(why)!, now) // setupFailures: one 🩺 setup card, not a quiet failure of every explain call
       }
       return { ok: false as const, reason: `api: ${why.slice(0, 200)}` }
     }
@@ -91,8 +106,81 @@ export async function callApi(db: DB, model: string, prompt: string, fetcher: ty
   }
 }
 
-/** `dobby api [on|off|status]`: auto (use credits, fall back on empty) or off (plan only). */
-export function apiCommand(db: DB, arg = "status", now = Date.now()): string {
+// ---- Claude Code runs on the credits (api.claudeKinds) ----------------------------------------------------------------
+// The credits cover `claude -p` too, with the key plus the workspace header and no OAuth token in its env (checked 12 Nov).
+
+/** The balance the owner read off the Claude Console (`dobby api balance <amount>`), if set in the current credit month (a renewal drops it). */
+export function creditBalance(db: DB, now = Date.now()): { amount: number; at: string } | undefined {
+  try {
+    const b = JSON.parse(get(db, "api:balance") ?? "null") as { amount: number; at: string } | null
+    return b && Number.isFinite(b.amount) && b.at >= new Date(creditMonth(now).start).toISOString() ? b : undefined
+  } catch { return undefined }
+}
+
+/**
+ * Credit spend this credit month: every run billed to the credits (runs.credit), at its reported cost_usd. After `dobby api balance`,
+ * it is monthlyCredit minus that balance, plus the runs after it was set (the Console's number is the truth, Dobby's own sum is not).
+ */
+export function creditSpent(db: DB, now = Date.now()): number {
+  const b = creditBalance(db, now), from = b ? b.at : new Date(creditMonth(now).start).toISOString()
+  const s = (db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) s FROM runs WHERE credit=1 AND at ${b ? ">" : ">="} ?`).get(from) as { s: number }).s
+  return b ? Math.max(0, (config().api?.monthlyCredit ?? 100) - b.amount) + s : s
+}
+
+/**
+ * Pacing so the credits last to the renewal: by now at most api.monthlyCredit (default $100) × the share of the credit month gone may be
+ * spent. Kinds earlier in api.claudeKinds get more of that: kind i of n runs on the credits while spend is under allowance × (n − i) / n,
+ * so the first kind can use all of it and the last only 1/n. In the last api.lastDays days (default 5) anything left goes (the sweep).
+ */
+export function creditPace(db: DB, kind: string, now = Date.now()) {
+  const monthly = config().api?.monthlyCredit ?? 100, cm = creditMonth(now), kinds = config().api?.claudeKinds ?? []
+  const spent = creditSpent(db, now), left = Math.max(0, monthly - spent)
+  const allowance = monthly * Math.min(1, Math.max(0, (now - cm.start) / (cm.next - cm.start)))
+  const i = kinds.indexOf(kind), share = i < 0 ? 0 : allowance * (kinds.length - i) / kinds.length
+  const sweep = cm.daysLeft <= (config().api?.lastDays ?? 5)
+  const ok = i >= 0 && left > 0 && (sweep || spent < share)
+  return { ok, spent, left, allowance, sweep, why: i < 0 ? "not in api.claudeKinds" : left <= 0 ? "the month's credits are used up" : sweep ? "last days of the credit month: the rest goes" : ok ? `$${spent.toFixed(2)} spent, under the pace ($${share.toFixed(2)} for ${kind})` : `$${spent.toFixed(2)} spent: at the pace for ${kind} ($${share.toFixed(2)})` }
+}
+
+/** Does this kind of claude() run go on the credits now? A key, mode not off, not paused (a refusal pauses until the renewal), and the pace allows. */
+export function creditKind(db: DB, kind: string, now = Date.now()): boolean {
+  if (!(config().api?.claudeKinds ?? []).includes(kind) || !apiKey() || get(db, "api:mode") === "off" || Number(get(db, "api:paused_until") ?? 0) > now) return false
+  return creditPace(db, kind, now).ok
+}
+
+/** api.reviewDepth = deep: a review the depth gate did not pick as deep (level quick, standard or unset) stays on the plan. Default all: nothing is held back. */
+export const planOnly = (level: string | undefined, depth = config().api?.reviewDepth ?? "all") => depth === "deep" && level !== "deep"
+
+const AUTH_ENV = /^(ANTHROPIC_|CLAUDE_CODE_OAUTH)|^CLAUDE_CODE_USE_(BEDROCK|VERTEX)$/
+/** The env of a credit-billed spawn: every other Claude login removed (an OAuth token would win and bill the plan), then the key and workspace header. */
+export function creditEnv(base: Record<string, string | undefined>): Record<string, string | undefined> {
+  const env = { ...base }
+  for (const k of Object.keys(env)) if (AUTH_ENV.test(k)) delete env[k]
+  return { ...env, ...claudeKeyEnv() }
+}
+/** The key never reaches a log line, a run reason or a post. */
+/** What a Messages API call cost at list prices (the API reports tokens, not dollars). */
+export const apiCost = (model: string, input = 0, output = 0) => { const p = price(MODELS[model] ?? model, input); return (input * p.in + output * p.out) / 1e6 }
+export const redactKey = (s: string, key = apiKey()) => (key && s ? s.split(key).join("[DOBBY_API_KEY]") : s)
+
+/** A refusal of the credits themselves (empty balance, bad key, no workspace): not the work's fault, so the caller reruns it on the plan. */
+export const CREDIT_REFUSED = /credit balance|not scoped to a workspace|invalid x-api-key|authentication_error|permission_error|\b(401|403)\b/i
+/** Credits refused: pause them until the renewal and tell the owner once per pause. */
+export function creditsRefused(db: DB, reason: string, tell: (text: string) => void, now = Date.now()) {
+  const until = creditMonth(now).next
+  if (Number(get(db, "api:paused_until") ?? 0) >= until) return
+  set(db, "api:paused_until", String(until))
+  tell(`The API credits refused a run (${redactKey(reason).slice(0, 160)}). I moved it to your plan and keep every run there until the credits renew on ${new Date(until).toDateString()}. \`dobby api on\` tries them again sooner.`)
+}
+
+/** `dobby api [on|off|status|balance <amount>]`: auto (use credits, fall back on empty) or off (plan only); balance = the credit left, from the Claude Console. */
+export function apiCommand(db: DB, arg = "status", now = Date.now(), amount?: string): string {
+  if (arg === "balance") {
+    const n = Number((amount ?? "").replace(/^\$/, ""))
+    if (!amount?.trim() || !Number.isFinite(n) || n < 0) return "Usage: dobby api balance <amount>, the credit left in dollars, e.g. 12.51 (Claude Console, platform.claude.com/settings/billing)."
+    set(db, "api:balance", JSON.stringify({ amount: n, at: new Date(now).toISOString() }))
+    arg = "status"
+  }
   if (arg === "on") { set(db, "api:mode", "auto"); set(db, "api:paused_until", null); arg = "status" }
   if (arg === "off") { set(db, "api:mode", "off"); return "API credits: off. Every call uses your Claude plan." }
   const paused = Number(get(db, "api:paused_until") ?? 0)
@@ -102,5 +190,13 @@ export function apiCommand(db: DB, arg = "status", now = Date.now()): string {
     : get(db, "api:mode") === "off" ? "off (plan only)"
     : paused > now ? `credits ran out; on the plan until ${new Date(paused).toLocaleString("en-IN")}, then it tries the API again`
     : `on: text-only calls use API credits when it helps (now: ${apiWanted(db, now).why}), the rest use your plan`
-  return `API credits: ${state}.\nLast 30 days on the API: ${used.n} calls, ${used.i.toLocaleString("en-IN")} in / ${used.o.toLocaleString("en-IN")} out tokens.`
+  const cm = creditMonth(now), n = (db.prepare("SELECT COUNT(*) n FROM runs WHERE credit=1 AND at >= ?").get(new Date(cm.start).toISOString()) as { n: number }).n
+  const kinds = config().api?.claudeKinds ?? [], pace = creditPace(db, kinds[0] ?? "", now)
+  const renew = new Date(cm.next).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: config().timezone })
+  const rd = config().api?.reviewDepth ?? "all"
+  const bal = creditBalance(db, now), setOn = bal ? `, set from the console on ${new Date(bal.at).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: config().timezone })}` : ""
+  const lines = [`Credit month: renews ${renew} (${cm.daysLeft} day(s) left; api.creditRenewDay). Spent: \$${pace.spent.toFixed(2)} on ${n} runs; about \$${pace.left.toFixed(2)} of \$${config().api?.monthlyCredit ?? 100} left${setOn} (api.monthlyCredit).`,
+    kinds.length ? `Claude Code runs on the credits (api.claudeKinds, first gets most): ${kinds.join(", ")}. Pace allowance by now: \$${pace.allowance.toFixed(2)}${pace.sweep ? " (last days: the rest goes)" : ""}; now: ${paused > now ? "paused" : pace.why}.` : "Claude Code runs stay on the plan (api.claudeKinds is empty).",
+    `Reviews on the credits (api.reviewDepth): ${rd === "deep" ? "deep only (risky paths, big diffs, a second reviewer); quick reviews use your plan" : "all (every review in api.claudeKinds)"}.`]
+  return `API credits: ${state}.\n${lines.join("\n")}\nLast 30 days on the API: ${used.n} calls, ${used.i.toLocaleString("en-IN")} in / ${used.o.toLocaleString("en-IN")} out tokens.`
 }

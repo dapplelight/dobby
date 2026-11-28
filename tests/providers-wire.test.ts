@@ -58,13 +58,14 @@ test("kv: pool and catalog round-trip; missing or corrupt rows read as absent", 
 })
 
 test("runner: which, status exit codes, timeouts, probe (argv arrays, no shell)", async () => {
-  const r = runner({ which: 5000, status: 300, probe: 1000 })
+  const r = runner({ which: 5000, status: 5000, probe: 1000 }) // roomy: node startup is slow when the whole suite runs at once
+  const quick = runner({ which: 5000, status: 300, probe: 1000 })
   assert.match((await r.which("node")) ?? "", /node/)
   assert.equal(await r.which("no-such-bin-foreman-xyz"), null)
   assert.equal(await r.runStatus(process.execPath, ["-e", "process.exit(0)"]), 0)
   assert.equal(await r.runStatus(process.execPath, ["-e", "process.exit(3)"]), 3)
   const t0 = Date.now()
-  assert.equal(await r.runStatus(process.execPath, ["-e", "setTimeout(() => {}, 10000)"]), "unknown", "timeout says nothing about sign-in")
+  assert.equal(await quick.runStatus(process.execPath, ["-e", "setTimeout(() => {}, 10000)"]), "unknown", "timeout says nothing about sign-in")
   assert.ok(Date.now() - t0 < 8000, "timed out, not waited")
   assert.equal(await r.runStatus("no-such-bin-foreman-xyz", []), "unknown", "ENOENT")
   assert.equal(await r.runStatus(process.execPath, ["-e", "process.kill(process.pid, 'SIGKILL')"]), "unknown", "crash")

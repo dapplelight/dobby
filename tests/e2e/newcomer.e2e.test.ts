@@ -42,6 +42,6 @@ test("pace cap with no Discord: the tick prints the command that lifts it, and n
     assert.doesNotMatch(r.out, /Buttons:|dobby approve <id>|keep building up to a higher share/)
     const lift = w.dobby("do", "keepgoing", "100") // the printed command works as printed
     assert.equal(lift.code, 0, lift.out)
-    assert.match(lift.out, /Building again up to 100% of this 5-hour window/)
+    assert.match(lift.out, /Builders are back on\. They can use up to 100% of this 5-hour window/)
   } finally { w.clean() }
 })

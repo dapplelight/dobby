@@ -9,6 +9,13 @@ import { tokenAccepted } from "../src/dashboard-server.ts"
 import { JOBS, NOT_HERE, OLD_LISTENER, ownedHere, plistPath, uninstallJobs, uninstallService, unitsFor } from "../src/jobs.ts"
 import { noTestCommand } from "../src/lib.ts"
 
+/** A builder runs with its own DOBBY_DIR; bare test plists record none, so they would read as another install's. */
+const noDobbyDir = (t: { after: (fn: () => void) => void }) => {
+  const keep = process.env.DOBBY_DIR
+  delete process.env.DOBBY_DIR
+  t.after(() => { if (keep !== undefined) process.env.DOBBY_DIR = keep })
+}
+
 const home = () => mkdtempSync(`${tmpdir()}/dobby-iso-`)
 const withPlists = (h: string, names: string[]) => { mkdirSync(`${h}/Library/LaunchAgents`, { recursive: true }); for (const n of names) writeFileSync(`${h}/Library/LaunchAgents/com.dobby.${n}.plist`, "x") }
 const recorder = () => { const calls: string[] = []; return { calls, run: (c: string, a: string[]) => (calls.push(`${c} ${a.join(" ")}`), { ok: true, out: "" }) } }
@@ -21,7 +28,8 @@ test("uninstall: a HOME with no plists unloads nothing, even though the labels a
   assert.deepEqual(r.calls, [])
 })
 
-test("uninstall: only the jobs with a plist here are unloaded; the old listener name says what it is", () => {
+test("uninstall: only the jobs with a plist here are unloaded; the old listener name says what it is", (t) => {
+  noDobbyDir(t)
   const h = home(), r = recorder()
   withPlists(h, ["tick", "telegram"])
   const dry = uninstallJobs({ bin: "/b", home: h, uid: 501, os: "darwin", run: r.run, dry: true })
@@ -33,7 +41,8 @@ test("uninstall: only the jobs with a plist here are unloaded; the old listener 
   assert.equal(existsSync(plistPath(h, JOBS[0])), false)
 })
 
-test("uninstall on Linux: only units with a service file here are stopped", () => {
+test("uninstall on Linux: only units with a service file here are stopped", (t) => {
+  noDobbyDir(t)
   const h = home(), r = recorder()
   assert.deepEqual(uninstallJobs({ bin: "/b", home: h, uid: 1000, os: "linux", run: r.run }), [])
   assert.deepEqual(r.calls, [])
@@ -42,7 +51,8 @@ test("uninstall on Linux: only units with a service file here are stopped", () =
   assert.ok(r.calls.every((c) => !/dobby-(listener|health|cos|graphify|dashboard|telegram)/.test(c)), r.calls.join("\n"))
 })
 
-test("ownedHere: a plist or service file under this HOME, nothing else", () => {
+test("ownedHere: a plist or service file under this HOME, nothing else", (t) => {
+  noDobbyDir(t)
   const h = home(); withPlists(h, ["cos"])
   assert.equal(ownedHere(JOBS.find((j) => j.name === "cos")!, "darwin", h), true)
   assert.equal(ownedHere(JOBS[0], "darwin", h), false)

@@ -6,27 +6,32 @@ import * as p from "@clack/prompts"
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { config, configDir, privatePath, setConfig } from "./config.ts"
+import { config, configDir, privatePath, projectsDir, setConfig } from "./config.ts"
 import { configSetText } from "./config-edit.ts"
 import { askStats, forcedOff, holdEvents, record, releaseHeld } from "./stats.ts"
-import { repoName, blockingChecks, checkMachine, chatStatus, defaultRoots, expand, firstTicketCandidates, forkAsk, forkParent, scanRepos, skippedLines, installTool, loginOf, queueCandidate, saveRepos, saveSettings, tidy, toolRows, toolsMissing, type Candidate } from "./setup-steps.ts"
+import { agentBlock, applyRules, repoName, blockingChecks, checkMachine, chatStatus, defaultRoots, expand, firstTicketCandidates, forkAsk, forkParent, scanRepos, skippedLines, installTool, loginOf, addCandidate, testTicket, firstRunEnd, saveRepos, saveSettings, STARTING_WEEK_CAP, WEEK_CAP_QUESTION, weekCapLine, tidy, toolRows, toolsMissing, type Candidate } from "./setup-steps.ts"
 import { CHECK_NAMES, helpAvailable, HELP_LABEL, NO_ANSWER, SONNET_LABEL, unsafeReason, askHelp, type HelpInput } from "./setup-help.ts"
 import { repoWarnings, verifyRepoAsync, type Detected } from "./detect.ts"
 import { installJobs, JOBS, ephemeral } from "./jobs.ts"
 import { chatOn as discordOn } from "./chat/platform.ts"
 import { installGlobal, onPath, startPid } from "./install.ts"
-import { setPause } from "./pause.ts"
+import { paused, setPause } from "./pause.ts"
+import { failOptions, type FailKind } from "./verify-fail.ts"
 import { clip, readSecrets, secretsFile, setSecret } from "./notify.ts"
 import { discordHint, machineId, readPrivate, repoMarkers } from "./setup-edge.ts"
-import { claimKey } from "./lib.ts"
-import { hostname } from "node:os"
+import { addTicket, claimKey, loadProjects, queueTicket } from "./lib.ts"
+import { smallest } from "./sizes.ts"
+import { hostname, totalmem } from "node:os"
+import { suggestWorkers } from "./queue-place.ts"
+import { DEFAULT_CAPS } from "./builders.ts"
 import { repoRights, suggestedMethod, type RepoRow } from "./repo-rights.ts"
 import { installPlan } from "./tools.ts"
+import { resetProgress, saveProgress } from "./setup-progress.ts"
 import type { DB } from "./db.ts"
 
 export { fillConfig, rankIssues } from "./setup-steps.ts"
 
-type Opts = { yes?: boolean; projects?: string[]; noJobs?: boolean; root: string }
+type Opts = { yes?: boolean; projects?: string[]; noJobs?: boolean; root: string; onboard?: (project: string) => Promise<Record<string, string> | null | undefined> }
 const cancelled = <T>(v: T | symbol): T => { if (p.isCancel(v)) { p.cancel("Setup stopped. Run dobby init again to pick up where it stopped."); process.exit(1) } return v as T }
 
 /** Lists the background jobs and asks before installing them; --yes prints the list and says yes. */
@@ -87,6 +92,60 @@ export async function setupSlack(db: DB, s: ReturnType<typeof p.spinner>) {
   try { s.stop(`✓ Slack: channels ready in "${await d.setup(db)}". Run dobby slack test to see a message in each.`) } catch (e) { s.stop(`✗ Slack: ${(e as Error).message}`) }
 }
 
+/** Telegram (beta): the bot token from @BotFather, hidden, straight into the secrets file (0600); then the owner messages the bot once and the chat id is read from it. Never printed or logged. */
+export async function setupTelegram(_db: DB, s: ReturnType<typeof p.spinner>) {
+  const { BOT_TOKEN, findChat } = await import("./chat/telegram.ts")
+  if (!readSecrets().TELEGRAM_BOT_TOKEN) {
+    p.note("1. In Telegram, open @BotFather and send /newbot\n2. Pick a name and a username ending in bot\n3. Copy the token it sends back", "Telegram bot")
+    const t = cancelled<string>(await p.password({ message: "Telegram bot token (hidden; Enter to skip and add it later)", validate: (v) => (!v || BOT_TOKEN.test(v.trim()) ? undefined : "It looks like 123456789:AA...") })).trim()
+    if (t) setSecret("TELEGRAM_BOT_TOKEN", t)
+  }
+  if (!readSecrets().TELEGRAM_BOT_TOKEN) return p.log.warn(`Add TELEGRAM_BOT_TOKEN to ${tidy(secretsFile())}, then run: dobby add telegram`)
+  if (!readSecrets().TELEGRAM_CHAT_ID) {
+    for (;;) {
+      cancelled(await p.text({ message: "Send your bot any message in Telegram (say hi), then press Enter", defaultValue: "" }))
+      const id = await findChat().catch((e) => { p.log.warn((e as Error).message); return "" })
+      if (id) { setSecret("TELEGRAM_CHAT_ID", id); break }
+      p.log.warn("No message from you yet. Open your bot in Telegram, tap Start or send hi, and try again.")
+    }
+  }
+  configSetText({ key: "chat.platform", value: "telegram" })
+  setConfig()
+  const d = await (await import("./chat/platform.ts")).platform()
+  s.start("Checking the Telegram bot")
+  try { s.stop(`✓ Telegram: ${await d.setup(_db)} is ready. Run dobby telegram test to see a message.`) } catch (e) { s.stop(`✗ Telegram: ${(e as Error).message}`) }
+}
+
+/** `dobby setup --dry-run`: what setup would look at and do, printed. Writes nothing, asks nothing, installs nothing; exits 0 even when a check fails (that is the news, not an error). */
+export async function setupDry(o: Pick<Opts, "projects" | "noJobs">): Promise<string> {
+  const rows = await checkMachine()
+  const roots = o.projects?.length ? o.projects : defaultRoots()
+  const { repos } = scanRepos(roots, undefined, { cwd: process.cwd() })
+  return [
+    "Dobby setup (dry run: nothing is written, installed or asked)",
+    ...rows.filter((r) => r.name !== "config").map((r) => `${r.ok ? "✓" : r.required ? "✗" : "·"} ${r.name}: ${r.detail}${!r.ok && r.fix ? `   (${r.fix})` : ""}`),
+    `Repos: ${repos.length ? repos.map((d) => `${repoName(d)} (${d.pm}, test: ${d.test ?? "none found"})`).join(", ") : `none with a GitHub remote in ${(roots.length ? roots : [config().paths.projects]).map((r) => tidy(expand(r))).join(", ")}`}`,
+    o.noJobs ? "Background jobs: skipped (--no-jobs)" : `Background jobs: would be installed (${JOBS.map((j) => j.name).join(", ")})`,
+    "Run dobby init to do it.",
+  ].join("\n")
+}
+
+/** `dobby setup --agent`: the machine and sign-in checks, then one block for the agent that onboards the user (it reads docs/manual/agent-setup.md). Asks nothing, installs nothing. */
+export async function setupAgent(db: DB, o: Pick<Opts, "projects">): Promise<string> {
+  const rows = await checkMachine()
+  const { repos } = scanRepos(o.projects?.length ? o.projects : defaultRoots(), undefined, { cwd: process.cwd() })
+  const blocking = blockingChecks(rows).length > 0, signed = !blocking && !!loginOf(rows)
+  resetProgress(db) // a new onboarding starts a fresh checklist
+  saveProgress(db, "machine", blocking ? "failed" : "completed", blocking ? `Fix first: ${blockingChecks(rows).map((r) => r.name).join(", ")}` : "")
+  saveProgress(db, "sign-in", signed ? "completed" : "waiting")
+  saveProgress(db, "repos", repos.length ? "completed" : "waiting", repos.length ? `${repos.length} found` : "none found yet")
+  return [
+    ...rows.filter((r) => r.name !== "config").map((r) => `${r.ok ? "✓" : r.required ? "✗" : "·"} ${r.name}: ${r.detail}${!r.ok && r.fix ? `   (${r.fix})` : ""}`),
+    "",
+    agentBlock(rows, repos.length),
+  ].join("\n")
+}
+
 export async function setup(db: DB, o: Opts): Promise<void> {
   if (!process.stdin.isTTY && !o.yes) { console.error("No terminal to ask in. Run: dobby init --yes (takes the defaults; add --projects <folder> to pick repos and --no-jobs to skip the jobs, or dobby init --ui to answer in a browser)"); process.exitCode = 1; return }
   if (!claimKey(db, "setup")) { console.error("Another dobby init is already running. Wait for it, or run this again when it ends."); process.exitCode = 1; return }
@@ -130,6 +189,8 @@ async function setupRun(db: DB, o: Opts): Promise<void> {
     process.exitCode = 1
     return
   }
+  const w = suggestWorkers(totalmem() / 1024 ** 3, config().billing?.planUsd, config().billing?.mode === "apiKey")
+  p.log.info(`Builders: ${w.n} at once fits this machine (${w.why}). Dobby uses ${config().builders?.max ?? DEFAULT_CAPS.max} now; change it with: dobby config set builders.max ${w.n}`)
   await askStatsStep(db, !!o.yes) // after the blocking exit: nothing is asked of a machine that cannot finish yet
   const login = loginOf(rows)
 
@@ -168,37 +229,43 @@ async function setupRun(db: DB, o: Opts): Promise<void> {
     for (const w of repoWarnings(d)) p.log.warn(`${name(d)}: ${w}`)
     // a repo with no test command: Claude can be asked to find one (only when the person says yes)
     if (!d.test && !o.yes && help.ok && cancelled<boolean>(await p.confirm({ message: `${name(d)}: no test command found. ${HELP_LABEL}?`, initialValue: false }))) d = (await askAbout(db, { kind: "no-commands", name: name(d), repoDir: d.dir }, d)) ?? d
+    let limit: number | undefined // set to 30 minutes when the person picks the longer check after a timeout
     for (;;) {
       const t0 = Date.now(), msg = (what: string) => `${name(d)}: ${what} (a fresh checkout; can take a few minutes)`
       let what = d.install
       s.start(msg(what))
       const tick = setInterval(() => s.message(`${msg(what)} ${Math.round((Date.now() - t0) / 1000)}s`), 5000)
-      const v = await verifyRepoAsync(d, { onStep: (_, cmd) => { what = cmd } }).finally(() => clearInterval(tick))
+      const v = await verifyRepoAsync(d, { timeoutMs: limit, onStep: (_, cmd) => { what = cmd } }).finally(() => clearInterval(tick))
       const bad = v.checks.find((c) => !c.ok)
       s.stop(bad ? `✗ ${name(d)}: ${bad.step} failed (${bad.secs}s)` : `✓ ${name(d)}: ${v.checks.map((c) => `${c.step} ${c.secs}s`).join(", ") || "nothing to run"}${v.checks.at(-1)?.last ? ` · ${v.checks.at(-1)!.last}` : ""}`)
       if (!bad) { ready.push(d); break }
       p.log.warn(`${bad.tail ?? bad.last}${bad.log ? `\nFull output: ${bad.log}` : ""}`)
+      if (bad.fail) p.log.warn(`${KIND_LABEL[bad.fail.kind]}: ${bad.fail.why}\n${bad.fail.fixes.map((x) => `  - ${x}`).join("\n")}`) // which kind of failure, and what fixes that kind
       const left = () => p.log.warn(`${name(d)} is left out until \`${bad.step === "install" ? d.install : d.test}\` passes on ${d.base} (checked in a clean copy; your folder is untouched). Run dobby init again after.`)
-      if (o.yes) { left(); break }
-      const pick = cancelled<string>(await p.select({ message: `${name(d)} did not pass. What now?`, options: [
-        { value: "anyway", label: "Add anyway (tests off until fixed)", hint: "the project file gets verify: true" },
-        { value: "set", label: "Set the test command", hint: "type it, then it is checked again" },
-        ...(help.ok ? [{ value: "ask", label: HELP_LABEL }] : []),
-        { value: "skip", label: "Skip" },
-      ] }))
+      if (o.yes && bad.step === "install") { left(); break } // tickets only excuse failing tests (base-broken), never a failing install: every builder ticket would fail verify
+      if (o.yes) { // a scripted setup must still end with a config: the repo is added with its real command, and tickets excuse only the base-failing tests whose names failedTests() can parse (base-broken); unnamed failures are not excused, and the warning says so
+        ready.push(d)
+        p.log.warn(`${name(d)} is added although \`${bad.step === "install" ? d.install : d.test}\` fails on ${d.base}: tickets excuse only failing tests that Dobby can name from bun, node:test, jest, vitest or pytest output, so other failures fail every ticket until fixed. To change the command, edit verify: in projects/${name(d)}.md.`)
+        break
+      }
+      const pick = cancelled<string>(await p.select({ message: `${name(d)} did not pass${bad.fail ? ` (${KIND_LABEL[bad.fail.kind].toLowerCase()})` : ""}. What now?`, options: failOptions(bad.fail?.kind ?? "tests", help.ok ? HELP_LABEL : undefined) })) // tests off is the last option, never the first
+      if (pick === "retry") continue
+      if (pick === "slow") { limit = 30 * 60_000; continue }
       if (pick === "skip") { left(); break }
       if (pick === "anyway") { testsOff.add(d.dir); ready.push(d); p.log.info(`${name(d)} is added with tests off. Set verify: in its project file when the tests can run.`); break }
-      if (pick === "set") d = { ...d, test: await askCommand("Test command", d.test ?? "", d.dir) }
+      if (pick === "set") d = bad.step === "install" ? { ...d, install: await askCommand("Install command", d.install, d.dir) } : { ...d, test: await askCommand("Test command", d.test ?? "", d.dir) }
       else d = (await askAbout(db, { kind: "verify-failed", name: name(d), repoDir: d.dir, command: bad.step === "install" ? d.install : d.test ?? "", output: bad.tail ?? bad.last }, d)) ?? d
     }
   }
   record(db, "setup_step", { step: "repos", ok: ready.length > 0, ...(ready.length ? {} : { reason: "tests_failed" }) })
   if (!ready.length) {
-    p.outro(`No project is ready, so setup stops here.\n${o.yes ? "dobby init --yes never adds a repo that fails. Run dobby init without --yes to add one anyway or set its test command, or fix the failing command and run it again." : "Fix the failing command in the repo, or run dobby init again and choose Add anyway or Set the test command."}`)
+    p.outro(`No project is ready, so setup stops here.\n${o.yes ? "Fix what is listed above (push rights, or a repo with a test command), then run dobby init --yes again." : "Fix the failing command in the repo, or run dobby init again and choose Add anyway or Set the test command."}`)
     process.exitCode = 1
     return
   }
-  saveRepos(ready, o.root, (d) => testsOff.has(d.dir))
+  const related = saveRepos(ready, o.root, (d) => testsOff.has(d.dir))
+  for (const [n, to] of Object.entries(related)) p.log.info(`${n} points at ${to.join(", ")}: written as related_repos in its project file, so builders know where to look. Your plan is shared evenly between your repos; to weight one, set priority: in its project file.`)
+  await onboardRepos(ready, o, db)
 
   // one marker per repo says which machine works it: a second machine gets a warning, not a fight over the same PRs
   const me = machineId()
@@ -207,7 +274,7 @@ async function setupRun(db: DB, o: Opts): Promise<void> {
   // 4. chat (question 2)
   const chat = o.yes ? "terminal" : cancelled<string>(await p.select({
     message: "Where should Dobby ask you things?",
-    options: [{ value: "terminal", label: "Terminal only", hint: "what needs you prints where dobby runs; dobby add discord later" }, { value: "discord", label: "Discord", hint: "buttons for approve and decline" }, { value: "slack", label: "Slack (beta)", hint: "same buttons, Socket Mode, no public URL" }],
+    options: [{ value: "terminal", label: "Terminal only", hint: "what needs you prints where dobby runs; dobby add discord later" }, { value: "discord", label: "Discord", hint: "buttons for approve and decline" }, { value: "slack", label: "Slack (beta)", hint: "same buttons, Socket Mode, no public URL" }, { value: "telegram", label: "Telegram (beta)", hint: "one chat with your own bot, buttons, no public URL" }],
   }))
   if (chat === "discord") {
     // the token is asked only here, hidden, and goes straight to the secrets file (0600); the browser setup page never takes it
@@ -225,6 +292,7 @@ async function setupRun(db: DB, o: Opts): Promise<void> {
   }
 
   if (chat === "slack") await setupSlack(db, s)
+  if (chat === "telegram") await setupTelegram(db, s)
 
   record(db, "setup_step", { step: "chat", ok: true })
 
@@ -270,10 +338,14 @@ async function setupRun(db: DB, o: Opts): Promise<void> {
   const have = readPrivate(privatePath())
   // a config from someone else's dotfiles or another account: the signed-in login wins when the owner says yes; --yes never overwrites what is set (#375)
   if (askAdoptLogin(have, login, o.yes) && (cancelled<boolean>(await p.confirm({ message: `config.json says github.owner is ${have.github.owner}, but gh is signed in as ${login}. Use ${login}?`, initialValue: true })))) { have.github = { ...have.github, owner: login, accounts: owners }; p.log.info(`github.owner is now ${login}`) }
-  const weekCap = have.pacing?.weekCap !== undefined || o.yes ? 95 : Number(cancelled<string>(await p.text({
-    message: "How much of your weekly plan may Dobby use? (percent; the rest is always yours)", initialValue: "95",
+  // a cap already set is never overwritten; --yes takes the safe starting value and says so
+  const kept = have.pacing?.weekCap
+  const weekCap = kept !== undefined ? kept : o.yes ? STARTING_WEEK_CAP : Number(cancelled<string>(await p.text({
+    message: WEEK_CAP_QUESTION, initialValue: String(STARTING_WEEK_CAP),
     validate: (v) => (/^\d+$/.test(v ?? "") && Number(v) >= 10 && Number(v) <= 100 ? undefined : "A whole number from 10 to 100"),
   })))
+  const capLine = weekCapLine(kept, o.yes)
+  if (capLine) p.log.info(capLine)
   const saved = saveSettings({ preset: preset as never, auto: auto as never, deploy: deploy as never, weekCap }, { login, remotes: ready.map((d) => d.remote!), projects: o.projects, mergeMethod: suggest && !method ? suggest : undefined, have })
   p.log.success(`Settings saved in ${tidy(privatePath())}${saved.kept ? " (your existing values kept)" : ""}`)
 
@@ -286,6 +358,7 @@ async function setupRun(db: DB, o: Opts): Promise<void> {
       const home = await jobsHome(db, o, s)
       if (!home.bin) { later = true; p.log.warn(home.why) } else {
         s.start("Starting Dobby")
+        configSetText({ key: "backgroundJobs", unset: true }) // jobs wanted again: drop an earlier --no-jobs choice so doctor reports a failed install
         const r = installJobs({ discord: !!discordOn(), bin: home.bin, home: homedir(), uid: process.getuid?.() ?? 0, log: (m) => p.log.warn(m) })
         s.stop(r.every((x) => x.ok) ? "Dobby is running" : "Some jobs did not start")
         p.log.message(r.map((x) => `${x.ok ? "✓" : "✗"} ${x.name.padEnd(10)} ${x.detail}`).join("\n"))
@@ -294,14 +367,39 @@ async function setupRun(db: DB, o: Opts): Promise<void> {
   } else if (!o.noJobs) p.log.warn(`Background jobs are not available on ${process.platform}: run \`dobby start\` in a terminal`)
 
   const jobsOk = !later && !o.noJobs && (process.platform === "darwin" || process.platform === "linux")
+  if (o.noJobs) configSetText({ key: "backgroundJobs", value: false }) // the choice, so doctor shows the jobs row as skipped, not failed
   record(db, "setup_step", { step: "jobs", ok: jobsOk, ...(jobsOk ? {} : { reason: "skipped" }) })
 
   // 7. first ticket: only offered, never built without a yes
-  const queued = !o.yes && ready.length ? await offerFirst(db, ready) : false
+  const first = !o.yes && ready.length ? await offerFirst(db, ready) : null
+  const queued = !!first
+  // Ask before queueing: a queued ticket is claimed by the always-on tick job at once, and then `dobby run` would find it already running. `dobby run` sets the ticket ready itself.
+  if (first) {
+    if (cancelled<boolean>(await p.confirm({ message: "Watch it run now, here in this terminal? (merges stay paused; nothing is merged)", initialValue: true }))) await watchFirst(db, first, `${o.root}bin/dobby`)
+    else p.log.success(await queueTicket(db, first.id))
+  }
   record(db, "setup_step", { step: "first_ticket", ok: queued, ...(queued ? {} : { reason: "skipped" }) })
   db.prepare("INSERT OR REPLACE INTO kv VALUES ('setup:done', ?)").run(new Date().toISOString())
   record(db, "setup_done")
   p.outro(`Files: ${tidy(configDir())} · ${tidy(process.env.DOBBY_DIR ?? expand(config().paths.data))}\n${nextLine(jobsOk)}\nHelp with a setup problem in your own Claude Code: dobby add skill${later ? "\nStart later with: dobby jobs install (or dobby start in a terminal)" : ""}${fresh ? "\nMerges are paused until you run: dobby resume merges" : ""}${noDobby(o.root)}`)
+}
+
+/**
+ * Each chosen repo gets the onboarder, so no project file starts with an empty Goal. The goal and rules are a draft: unless --yes, the project is held
+ * (confirmed: false) until the owner runs dobby confirm. A failed onboarder leaves the draft held with its placeholder, never a half-built project.
+ * Exported so the step can be tested with a fake onboarder.
+ */
+export async function onboardRepos(ready: Detected[], o: Pick<Opts, "root" | "yes" | "onboard">, db?: DB): Promise<void> {
+  if (!o.onboard) return
+  for (const d of ready) {
+    const name = repoName(d), file = `${projectsDir() || `${o.root}projects`}/${name}.md`
+    if (!existsSync(file) || !readFileSync(file, "utf8").includes("(set by onboarding)")) continue // the repo brings its own dobby.md, or it was onboarded before
+    if (db?.prepare("SELECT 1 FROM kv WHERE k=?").get(`onboarded:${name}`)) continue // a live project (tick or dobby onboard ran) keeps its file; never held again
+    p.log.step(`Reading ${name} to draft its goal and rules (a few minutes)`)
+    const rules = (await o.onboard(name).catch((e: Error) => { p.log.warn(`onboarding ${name} failed: ${e.message}`); return null })) ?? null
+    applyRules(file, rules, o.yes)
+    p.log.message(`${name}: ${rules ? "goal and rules drafted" : "no goal drafted (write one in the file)"} in ${tidy(file)}.${rules && o.yes ? "" : ` Its tickets wait until you run: dobby confirm ${name}`}`)
+  }
 }
 
 /** The bin/dobby the jobs run: this install, or (when this one is a temporary npx or bunx copy) a global one, installed first. No bin = no jobs, with the reason. */
@@ -334,6 +432,8 @@ async function askApiKey(): Promise<boolean> {
   return true
 }
 
+const KIND_LABEL: Record<FailKind, string> = { service: "Missing service", env: "Missing environment variable", command: "Wrong command", timeout: "Timeout", tests: "Real failing tests" }
+
 const REASON: Record<string, (typeof import("./stats-schema.ts").REASONS)[number]> = { "GitHub CLI": "gh_missing", "GitHub sign-in": "gh_signed_out", "Claude Code": "claude_missing", "Claude sign-in": "claude_signed_out", git: "git_missing", Node: "node_old" }
 
 /** The two stats questions, asked right after the checks. Enter = no. Nothing is asked with --yes, when already answered, or when DO_NOT_TRACK, DOBBY_STATS=off or CI forces it off. */
@@ -341,25 +441,40 @@ async function askStatsStep(db: DB, yes: boolean) {
   const have = config().stats, why = forcedOff()
   if (why) p.log.info(`${why}: crash reports and usage stats stay off.`)
   if (yes || why || (have?.crashes !== undefined && have?.usage !== undefined)) return releaseHeld(db)
-  p.log.message("Two optional questions. Both are off unless you say yes. What is sent: dobby docs stats")
+  p.log.message("Two optional questions to help improve Dobby. Both are off unless you say yes. No code, repo names, tickets or prompts ever leave your machine. What is sent: dobby docs stats. Turn off any time: dobby stats off")
   await askStats(db, async (message) => cancelled<boolean>(await p.confirm({ message, initialValue: false })), (key, value) => void configSetText({ key, value }))
   setConfig() // the answers are in the file now: the rest of this run reads them
 }
 
-async function offerFirst(db: DB, repos: Detected[]): Promise<boolean> {
+/** The first ticket: a small issue, else one test to add. Returns the ticket id (added as backlog, not queued: the caller queues it or runs it), or null when skipped. Nothing is built without a yes. */
+async function offerFirst(db: DB, repos: Detected[]): Promise<{ id: number; project: string } | null> {
   const pool: Candidate[] = firstTicketCandidates(repos)
   for (const c of pool) {
     const pick = cancelled<string>(await p.select({
       message: `First ticket? The smallest open issue you wrote with a clear done rule:\n  ${c.remote} #${c.number}  "${c.title}"\n  The builder gets this text:\n  ${clip(c.body, 400).replaceAll("\n", "\n  ")}`,
       options: [{ value: "queue", label: "Build it now", hint: "Dobby opens a PR; it merges only when you say so" }, { value: "next", label: "Pick another" }, { value: "skip", label: "Skip" }],
     }))
-    if (pick === "skip") return false
+    if (pick === "skip") return null
     if (pick === "next") continue
-    p.log.success(await queueCandidate(db, c))
-    return true
+    const id = await addCandidate(db, c, "backlog")
+    return { id, project: c.project }
   }
-  p.log.info("No open issue is small and clear enough for a first ticket. Add one with: dobby add <project> \"<title>\"")
-  return false
+  const d = repos.find((r) => r.test) ?? repos[0]
+  const t = testTicket(d)
+  p.log.info("No open issue is small and clear enough for a first ticket.")
+  if (!cancelled<boolean>(await p.confirm({ message: `Add one test to ${t.project} as the first ticket? ${t.done_when}`, initialValue: true }))) { p.log.info("Add a ticket later with: dobby add <project> \"<title>\""); return null }
+  const id = addTicket(db, { ...t, size: smallest(), status: "backlog" }).id
+  return { id, project: t.project }
+}
+
+/** Runs the first ticket in this terminal so the person sees it: plan, build, tests, review, draft PR. Same safety rules as any ticket (dobby run goes through the normal pipeline). */
+async function watchFirst(db: DB, t: { id: number; project: string }, bin: string, o: { pr?: (branch: string, repo: string) => string | null; run?: (bin: string, args: string[]) => number } = {}): Promise<void> {
+  p.log.step(`Watching ticket #${t.id}: plan, build, tests, review, then a pull request. This takes a few minutes. Ctrl-C stops it; the ticket stays queued.`)
+  const code = (o.run ?? ((b, a) => spawnSync(b, a, { stdio: "inherit" }).status ?? 1))(bin, ["run", String(t.id)])
+  const row = db.prepare("SELECT status, branch FROM tickets WHERE id=?").get(t.id) as { status: string; branch: string | null } | undefined
+  const remote = loadProjects()[t.project]?.repo
+  const url = row?.branch && remote ? (o.pr ?? ((b, r) => { const x = spawnSync("gh", ["pr", "view", b, "--json", "url", "-q", ".url"], { cwd: r, encoding: "utf8" }); return x.status === 0 ? x.stdout.trim() || null : null }))(row.branch, remote) : null
+  p.log.message(firstRunEnd(code === 0 ? row?.status ?? "unknown" : `${row?.status ?? "unknown"} (exit ${code})`, url, !!paused(db, { kind: "merges" })))
 }
 
 /** A command typed in the terminal passes the same safety check as one from the browser or from Claude. */

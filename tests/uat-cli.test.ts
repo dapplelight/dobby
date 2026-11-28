@@ -20,7 +20,7 @@ test("--help or -h anywhere prints that command's row and runs nothing", () => {
   }
   assert.match(run(["dashboard", "--help"]).stdout, /local web dashboard/)
   assert.match(run(["pause", "-h"]).stdout, /^pause \| resume/m)
-  assert.match(commandHelp("// ---\n//   x <id>   y\n", "nope"), /No help for nope/)
+  assert.match(commandHelp("nope"), /No help for nope/)
 })
 
 test("a refusal is one line on stderr, exit 1, no stack; DOBBY_DEBUG=1 keeps the stack", () => {
@@ -54,4 +54,9 @@ test("small wording: config path and stats forced off", () => {
 test("safety explain on ticket text says migrations are judged from the PR's files", () => {
   const r = run(["safety", "explain", "drop the users table"])
   assert.match(r.stdout, /migrations are checked from the PR's files, not the ticket text/)
+})
+
+test("`do usagefix <key>` (the Apply button on a usage review card) reaches applyUsageFix, not the front desk", () => {
+  const r = run(["do", "usagefix aaaaaaaaaaaa"])
+  assert.match(r.stdout, /already applied or is gone/)
 })

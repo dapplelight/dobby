@@ -17,9 +17,9 @@ const realRun: Run = (cmd, args, cwd) => {
 export const LABEL = "com.dobby.service"
 export const UNIT = "dobby.service"
 
-/** `dobby start` refuses to run before `dobby migrate` has written the private config file. */
+/** `dobby start` refuses to run before the private config file exists. `dobby init` writes it, but only once one repo passes its checks; `dobby migrate` writes it from an existing Foreman setup. */
 export function requireConfig(): void {
-  if (!existsSync(privatePath())) throw new Error(`no config at ${privatePath()}: run \`dobby migrate\` first`)
+  if (!existsSync(privatePath())) throw new Error(`no config at ${privatePath()} yet. \`dobby init\` writes it once one repo passes its install and test commands and this account can push to it. If init stopped early, fix what it listed and run \`dobby init\` again. Moving an existing Foreman setup? Run \`dobby migrate\` instead.`)
 }
 
 /** The DOBBY_DIR a plist or unit file was installed with ("" = the default data dir); undefined when the file cannot be read. */

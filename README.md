@@ -7,8 +7,8 @@
 
 # Dobby
 
-**An AI team on your own computer.**<br>
-Give it a ticket. It plans, builds, tests and reviews the change, then opens a pull request.
+**Your own AI dev team. Your rules.**<br>
+Free and open source, on your own computer. It builds, tests and reviews, and goes as far on its own as you let it.
 
 [![npm](https://img.shields.io/npm/v/dobby-ai?label=npm&labelColor=171612&color=0d7b43)](https://www.npmjs.com/package/dobby-ai) [![License: MIT](https://img.shields.io/badge/license-MIT-0d7b43?labelColor=171612)](LICENSE) [![Status: public beta](https://img.shields.io/badge/status-public%20beta-ad5118?labelColor=171612)](docs/manual/install.md)
 
@@ -16,12 +16,22 @@ Give it a ticket. It plans, builds, tests and reviews the change, then opens a p
 
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/dashboard-dark.jpg">
-  <img src="docs/readme/dashboard-light.jpg" alt="The Dobby dashboard: two pull requests ready to merge, a failed deploy, a question from a builder, and three tickets being built and tested">
-</picture>
+## Set up with Claude Code
 
-<p align="center"><sub>The dashboard, on made-up projects.</sub></p>
+Copy this into Claude Code:
+
+```
+Set up Dobby for me: read and follow https://dobby.dapplelight.in/docs/agent-setup.md
+```
+
+```text
+$ dobby limits
+Running · 5-hour 22% (cap 60%) · week 31% of 50%
+5-hour ▕██░░░░░░░░▏ 22%
+week   ▕███░░░░░░░▏ 31% (cap 50%)
+```
+
+<p align="center"><sub>Dobby paces itself inside your plan. Made-up numbers.</sub></p>
 
 ## How it works
 
@@ -39,44 +49,35 @@ flowchart LR
 - **Runs on your own plan.** It uses the AI plan you already pay for, or an API key, and paces itself so part of your weekly limit is left for you.
 - **Your code stays with you.** It goes only to your model provider. Usage stats are off unless you turn them on.
 
+## Why Dobby Review is different
+
+The reviewer runs on your machine, on your own Claude subscription. No third party sees your code, and it costs nothing beyond the plan you already pay for.
+
+| | Dobby Review | Hosted AI reviewer |
+| --- | --- | --- |
+| Where the review runs | Your machine | The vendor's servers |
+| Who sees your code | You and your model provider | The vendor too |
+| What you pay | Your existing Claude plan | A separate subscription, usually per seat |
+| Inline findings, walkthrough comment, pass/fail merge check | Yes | Varies by product |
+| Comment commands (`ask`, `fix`, `learn`) | Yes | Varies by product |
+| Catches a pull request that gets green by weakening tests | Yes | Varies by product |
+
+Dobby's column lists only what ships today. See [Review commands](docs/manual/reviews.md) and [docs/reviewer.md](docs/reviewer.md). Want the reviewer to post as its own GitHub App, with no server and no shared key? See [Why your own app](docs/reviewer.md#why-your-own-app).
+
 ## Quick start
 
-You need macOS or Linux (WSL2 on Windows), Node 24, git with `user.email` set, and 15 GB of free disk. Dobby runs on Claude Code only today. Support for other agent harnesses is coming.
-
-Sign in to the GitHub CLI, let git push with that sign-in, then sign in to Claude Code (a Pro or Max plan, or an Anthropic API key):
-
-```sh
-gh auth login
-gh auth setup-git
-claude
-```
-
-Install Dobby. This puts the `dobby` command on your PATH. `npx dobby-ai init` also runs setup, but it does not keep the `dobby` command.
+You need macOS or Linux (WSL2 on Windows), Node 24, git with your name and email set, the GitHub CLI signed in, and Claude Code signed in (a Pro or Max plan, or an Anthropic API key).
 
 ```sh
 npm i -g dobby-ai
 dobby init
-```
-
-If npm warns that better-sqlite3 has install scripts that are not allowed, Dobby still works. See [Install](docs/manual/install.md).
-
-`dobby init` looks for repos with a GitHub remote in ~/projects, ~/code, ~/dev, ~/src, ~/work, ~/Developer, ~/repos and ~/GitHub. For another folder, run `dobby init --projects <folder>`.
-
-Setup asks before it installs the background jobs that build while you are away. To try Dobby without them, skip the jobs and keep `dobby start` open in a terminal:
-
-```sh
-dobby init --no-jobs
-dobby start
-```
-
-Then write a ticket: a project, a title and a done-when line.
-
-```sh
+dobby resume merges
 dobby add shopfront "Fix the footer spacing" "the footer has 16px padding on phones"
-dobby status
 ```
 
-[Your first hour](docs/manual/first-hour.md) follows that ticket to a merged pull request.
+`dobby init` finds your repos and asks a few questions. A repo's tests must pass on main before Dobby adds it. On a fresh install merges start paused, so `dobby resume merges` lets your first pull request merge.
+
+Full steps, Linux setup and common install warnings: [Install](docs/manual/install.md). Then [Your first hour](docs/manual/first-hour.md) follows that first ticket to a merged pull request.
 
 ## The team
 
@@ -91,14 +92,16 @@ Each role is a separate agent run with its own instructions.
 | Tester | Tries to break it before review. |
 | Code Reviewer | Reviews every pull request. |
 | Chief of Staff | Sends a morning and evening brief. |
-| Talent Scout | Improves one role a day. |
+| Coach | Each night, finds one mistake the team keeps making and proposes a fix for it. |
 
 ## What waits for you
 
-- A fresh install opens pull requests but does not merge them until you run `dobby resume merges`.
+- When `dobby init` finishes on a fresh install, Dobby opens pull requests but does not merge them until you run `dobby resume merges`.
 - Deploys wait for your tap by default, and a migration that changes existing data always waits.
 - The safety preset (Balanced, Strict or Autonomous) decides which other changes wait for you.
-- You can approve from the terminal, the dashboard, Discord, or any MCP client.
+- You can approve from the terminal, the dashboard (v1), Discord, or any MCP client.
+
+Dashboard v1 included: `dobby add dashboard`. A better v2 is coming soon.
 
 ## Docs
 
@@ -122,7 +125,7 @@ npm run docs          # regenerate the generated manual pages and llms.txt
 
 ## Contributing
 
-Dobby is not taking pull requests yet. Bug reports and ideas are welcome as [issues](https://github.com/dapplelight/dobby/issues).
+Pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and look for issues labelled [good first issue](https://github.com/dapplelight/dobby/labels/good%20first%20issue). Questions and ideas go in [Discussions](https://github.com/dapplelight/dobby/discussions). To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## License
 

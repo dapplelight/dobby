@@ -1,0 +1,9 @@
+/* Skills docs page: author groups as two-column lists of skills. Colors come from the theme variables. */
+.sk-list { list-style: none; margin: 1rem 0 2rem; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+.sk-list li { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.875rem 1rem; border: 1px solid var(--border-default); border-radius: 0.5rem; background: var(--bg-surface); scroll-margin-top: 6rem; }
+.sk-list li:target { border-color: var(--accent-green); }
+.sk-name { font-size: 1rem; font-weight: 600; color: var(--text-primary); }
+.sk-line { font-size: 0.9375rem; line-height: 1.5; color: var(--text-secondary); }
+.sk-meta { margin-top: auto; padding-top: 0.25rem; font-size: 0.8125rem; color: var(--text-hint); overflow-wrap: anywhere; }
+.sk-meta code { font-size: 0.75rem; padding: 0; background: none; border: 0; color: inherit; }
+@media (max-width: 640px) { .sk-list { grid-template-columns: minmax(0, 1fr); } }

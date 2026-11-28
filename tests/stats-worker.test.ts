@@ -6,7 +6,7 @@ import { test } from "node:test"
 import Database from "better-sqlite3"
 import { createApp, purge, purgeOnce, type D1, type Env } from "../stats-worker/src/index.ts"
 
-const MIGRATION = readFileSync(new URL("../stats-worker/migrations/0001_init.sql", import.meta.url), "utf8")
+const MIGRATION = ["0001_init", "0002_landing"].map((f) => readFileSync(new URL(`../stats-worker/migrations/${f}.sql`, import.meta.url), "utf8")).join("\n")
 const NOW = Date.parse("2026-10-26T10:00:00Z")
 const ID = "6f1c2d3e-0000-4000-8000-000000000000"
 

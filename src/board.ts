@@ -4,7 +4,7 @@
 // when a worker claims a ticket. PRs say "Closes #<issue>", so GitHub links them to the card.
 // The board needs the gh token's `project` scope (owner runs `gh auth refresh -s project` once); until then only issues sync.
 import { repoSlug } from "./savings.ts"
-import type { DB } from "./db.ts"
+import { kvGet as kv, kvSet as setKv, type DB } from "./db.ts"
 import { run as realRun, type Run } from "./graphs/review.ts"
 import { config } from "./config.ts"
 import { loadProjects } from "./lib.ts"
@@ -18,8 +18,6 @@ export const stageOf = (status: string) => STAGE_OF[status] ?? "Backlog"
 const CLOSED = new Set(["Shipped", "Declined"])
 const PER_SYNC = 25 // new issues per sync; GitHub limits content creation, the backlog fills over a few ticks
 
-const kv = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-const setKv = (db: DB, k: string, v: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
 export const noIssueKey = (id: number) => `gh:noissue:${id}`
 /** The repo a new ticket of `project` would be filed on as an issue, or null (issues off, no GitHub repo, or a public repo without github.mirrorPublic). */
 export function issueRepo(project: string, run: Run = realRun) {

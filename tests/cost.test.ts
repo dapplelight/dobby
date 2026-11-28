@@ -13,7 +13,8 @@ const { config, defaults, setConfig } = await import("../src/config.ts")
 const { prCost, prCostText } = await import("../src/savings.ts")
 const { postPrCost } = await import("../src/merge.ts")
 const { receipt, receiptLine, receiptSvg } = await import("../src/view.ts")
-const on = (c: Partial<ReturnType<typeof defaults>>) => setConfig({ ...defaults(), ...c })
+// the numbers below are on a Max 20x plan's $26 per 1% of the week; a test that wants another plan passes its own pacing
+const on = (c: Partial<ReturnType<typeof defaults>>) => setConfig({ ...defaults(), pacing: { plan: "max20x" }, ...c })
 const URL = "https://github.com/acme/app/pull/7"
 
 function seed() {
@@ -33,6 +34,13 @@ test("prCost: stages with a fix ticket and two review heads; other tickets and P
   assert.deepEqual(c.stages.map((s) => [s.name, +s.usd.toFixed(2), s.runs, s.rounds]), [["Planning", 0.26, 1, undefined], ["Build", 3, 2, 2], ["Tester", 0.75, 2, undefined], ["Review", 0.5, 2, 2]])
   assert.equal(+c.usd.toFixed(2), 4.51)
   assert.equal(c.weekPct, c.usd / 26)
+  // no measured readings: the cost per % is the user's plan, never a fixed Max 20x number (Pro by default, the smallest, so it errs high)
+  on({ pacing: { plan: "pro" } })
+  assert.equal(prCost(seed(), 1).weekPct, c.usd / 1.3)
+  on({ pacing: {} })
+  assert.equal(prCost(seed(), 1).weekPct, c.usd / 1.3)
+  on({ pacing: { plan: "max5x" } })
+  assert.equal(prCost(seed(), 1).weekPct, c.usd / 6.5)
 })
 
 test("prCostText: plan vs API-key, tiny values, singular and plural", () => {
@@ -101,7 +109,7 @@ test("receipt: counts, the three line forms, and the card", () => {
   const svg = receiptSvg({ ...r, shipped: 14, extraUsd: 38.2 })
   assert.match(svg, /^<svg [^>]*viewBox="0 0 1200 630"/)
   assert.match(svg, />Shipped 14 PRs for \$38\.20<\/text>/)
-  assert.match(svg, /2026-10-18 to 2026-10-25/)
+  assert.match(svg, /2026-10-19 to 2026-10-25/) // the 7 days the window counts, in the configured zone: 19 to 25 Oct
   assert.doesNotMatch(svg, /href|url\(|@import/)
   on({})
 })

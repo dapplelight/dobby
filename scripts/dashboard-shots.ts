@@ -151,11 +151,11 @@ let discord: string[] = []
 }
 // ---- Settings, Team and First run: made-up config, roles, runs, checks and providers (tally and shopfront only) ----
 const C = await import("../src/config-edit.ts")
-const shotsConfig = JSON.stringify({ pacing: { weekCap: 90 }, quietHours: { start: 22, end: 7 }, scout: { hour: 22 }, github: { owner: "acme-dev", accounts: ["acme"] } }, null, 2) + "\n"
+const shotsConfig = JSON.stringify({ pacing: { weekCap: 90 }, quietHours: { start: 22, end: 7 }, coach: { hour: 22 }, github: { owner: "acme-dev", accounts: ["acme"] } }, null, 2) + "\n"
 writeFileSync(process.env.DOBBY_CONFIG!, shotsConfig)
 const roles = `${tmp}/roles`
 mkdirSync(roles)
-for (const r of ["lead", "builder", "reviewer", "checker", "product-manager", "scout"]) copyFileSync(new URL(`../roles/${r}.md`, import.meta.url).pathname, `${roles}/${r}.md`)
+for (const r of ["lead", "builder", "reviewer", "checker", "product-manager", "coach"]) copyFileSync(new URL(`../roles/${r}.md`, import.meta.url).pathname, `${roles}/${r}.md`)
 { const T = await import("../src/dashboard-team.ts"); T.saveRole("reviewer", readFileSync(`${roles}/reviewer.md`, "utf8") + "- Say what you could not check.\n", roles) } // one role the owner has edited, so Team shows "edited"
 // what the dashboard's child `dobby config set|unset` does, on the temp file
 const shotsExec = async (args: string[]) => {

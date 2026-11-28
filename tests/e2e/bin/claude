@@ -34,7 +34,7 @@ if (state) {
 }
 const list = scenario.roles?.[role] ?? []
 const e = list[Math.min(n, list.length - 1)] ?? {}
-if (log) appendFileSync(log, JSON.stringify({ n, role, model: flag("--model"), resume: flag("--resume"), cwd: process.cwd(), args: argv.filter((a, i) => a !== "-p" && argv[i - 1] !== "--append-system-prompt"), promptChars: stdin.length }) + "\n")
+if (log) appendFileSync(log, JSON.stringify({ n, role, model: flag("--model"), resume: flag("--resume"), cwd: process.cwd(), args: argv.filter((a, i) => a !== "-p" && argv[i - 1] !== "--append-system-prompt"), promptChars: stdin.length, prompt: stdin }) + "\n")
 
 const out = (o, code = 0) => {
   process.stdout.write(JSON.stringify({

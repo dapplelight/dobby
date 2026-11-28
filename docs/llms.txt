@@ -2,11 +2,16 @@
 
 > Dobby runs Claude Code on your tickets and opens reviewed pull requests. It is in public beta.
 
+## Set up with Claude Code
+
+Set up Dobby for me: read and follow https://dobby.dapplelight.in/docs/agent-setup.md
+
 ## Start
 
 - [Install](manual/install.md): Install Dobby on macOS or Linux, connect your repos and start the background jobs.
 - [Install on Linux or WSL2](manual/install-linux.md): Prepare a Linux machine, a headless server or Windows with WSL2 for Dobby: systemd, the sandbox, sign-ins over SSH and jobs that survive logout.
 - [Your first hour](manual/first-hour.md): A guided first run: set Dobby up, write one small ticket, watch it become a reviewed pull request, and merge it.
+- [Questions people ask](manual/faq.md): Short answers to the usual doubts: how Dobby compares to other agents, limits, cost, safety and who runs it.
 
 ## Concepts
 
@@ -36,6 +41,10 @@
 - [Try other model providers (preview)](manual/providers.md): An early, off-by-default preview that routes some roles to other agent CLIs or local model servers.
 - [Timelapse of a day](manual/timelapse.md): Make a private 15-second clip of a day of agents working, with a manifest and a signature anyone can check.
 - [Use Slack (beta)](manual/slack.md): Connect a Slack app so Dobby posts what waits for you with buttons, sends the daily brief and answers messages, over Socket Mode with no public URL.
+- [Use Telegram (beta)](manual/telegram.md): Connect your own Telegram bot so Dobby sends what waits for you with buttons, the daily update and answers to your messages, in one chat with no public URL.
+- [Install the reviewer in Claude Code](manual/reviewer-plugin.md): Add Dobby's pull request reviewer to Claude Code as a plugin, in two commands. No Dobby install needed.
+- [Let the builder check its own change](manual/verify-skill.md): Write a verify skill so the builder runs the app and uses the change the way a person would before it hands over.
+- [Run an experiment](manual/experiments.md): Compare two ways of working on real tickets: define arms, limit which tickets take part, read the report, and stop or promote the winner.
 
 ## Reference
 
@@ -48,3 +57,6 @@
 - [Crash reports and usage stats](manual/stats.md): Two optional switches, both off until you turn them on: what each one sends, every field, and how to turn them off.
 - [Requirements](manual/requirements.md): The operating systems, tools, sign-ins and disk space Dobby needs.
 - [Where data lives](manual/data.md): Every folder and file Dobby writes on your machine, and the variables that move them.
+- [Skills](manual/skills.md): The 25 open-source skills Dobby ships: what each one does, who wrote it, which teammate uses it, and how to add, pin or turn off a skill.
+- [Set Dobby up for a user (agent guide)](manual/agent-setup.md): For an AI agent: onboard a new Dobby user with a few question cards, a live checklist and a first pull request. The user never reads setup output.
+- [Fresh-machine install test](manual/fresh-install-test.md): Install the release tarball on a clean macOS user or VM, set Dobby up on a throwaway repo, build one ticket to a pull request and open the dashboard.

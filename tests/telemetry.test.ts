@@ -147,7 +147,7 @@ test("telemetryPanel: failures, slowest, denials with ticket title, api errors, 
   assert.equal(p.has, true)
   assert.deepEqual(p.toolFailures.map((t) => [t.tool, t.calls, t.failed, t.failPct]), [["Bash", 4, 1, 25], ["Read", 1, 1, 100]])
   assert.deepEqual(p.slowest.map((t) => [t.tool, t.calls, t.p50Ms, t.p90Ms]), [["Bash", 4, 200, 4000]]) // Read has <3 calls
-  assert.deepEqual(p.denials, [{ tool: "Write", source: "config", count: 2, ticket: 7, ticketTitle: "Add dark mode" }])
+  assert.deepEqual(p.denials, [{ tool: "Write", source: "config", count: 2, ticket: 7, ticketTitle: "Add dark mode: toggle" }])
   assert.equal(p.apiErrors.total, 2)
   assert.deepEqual(p.apiErrors.byKind.map((e) => e.label).sort(), ["529", "ECONNRESET"])
   assert.equal(p.apiErrors.perDay.length, 7)

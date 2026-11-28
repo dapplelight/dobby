@@ -10,12 +10,13 @@ import { capacityFromDb, DATA } from "../db.ts"
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph"
 import type { DB } from "../db.ts"
 import { plain } from "../health.ts"
-import { loadProjects, readUsage, type Project, type Usage } from "../lib.ts"
-import { clip, notify, shortTitle, takeOutbox } from "../notify.ts"
-import { buildBrief, briefMarkdown, briefParts, noMoney, richSections } from "../brief.ts"
+import { loadProjects, readUsage, usageKind, type Project, type Usage } from "../lib.ts"
+import { clip, keepOutbox, notify, shortTitle, takeOutbox } from "../notify.ts"
+import { BRIEF_HEAD, buildBrief, briefMarkdown, briefParts, briefSections, noMoney, richSections } from "../brief.ts"
+import { capBrief } from "../chat/messages.ts"
 import { autonomyLine, usageLine } from "../usage.ts"
 import { today } from "./lead.ts"
-import { zonedDay } from "../config.ts"
+import { chatSetting, zonedDay } from "../config.ts"
 
 export { noMoney }
 const DAY = 24 * 3600_000
@@ -88,11 +89,14 @@ type S = typeof State.State
 /** IST calendar day, for the once-a-day keys (health reads brief:sent:<day> at 09:00 IST). */
 export const istDay = zonedDay
 
-/** Unsent posts from yesterday (outbox.log): the first few are tried again, the file is cleared. Returns their first lines for the summary. */
+/** Unsent posts from yesterday (outbox.log): the first few are tried again, the file is cleared. Returns their first lines for the summary.
+ * A brief that failed to post is in the outbox as a whole (its "## Morning summary" header included): it is not a lost message, so it is neither listed nor sent again (briefs/<day>.md keeps it). */
 async function outboxLines(send: typeof notify) {
-  const lost = takeOutbox()
-  for (const m of lost.slice(0, 5)) await send(m.text, fetch, undefined, { kind: "brief" }) // fails again = back in outbox.log for tomorrow
-  return lost.slice(0, 5).map((m) => clip(m.text.split("\n")[0], 100))
+  const lost = takeOutbox().filter((m) => !m.text.startsWith(BRIEF_HEAD))
+  const now = lost.slice(0, 5)
+  for (const m of now) await send(m.text, fetch, undefined, { kind: "brief" }) // fails again = back in outbox.log for tomorrow
+  keepOutbox(lost.slice(5)) // the rest wait in outbox.log for the next brief
+  return now.map((m) => clip(m.text.split("\n")[0], 100))
 }
 
 /** What the dashboard keeps of a sent summary (kv brief:json:<day>). */
@@ -100,7 +104,7 @@ export type StoredBrief = { markdown: string; at: number; sentTo: string | null;
 
 export async function sendBrief(db: DB, s: { dry?: boolean; facts: Facts; now?: number; dir?: string; link?: string }, send: typeof notify = notify): Promise<{ sent: number; markdown: string }> {
   const now = s.now ?? Date.now()
-  const pings = s.facts.waiting.map((t) => noMoney(`🟡 Waiting for you · ${shortTitle(t.title)} (${t.project})${t.checker ? `\n\nChecked: ${clip(t.checker.split(/(?<=\.)\s/)[0], 200)}` : ""}`))
+  const pings = s.facts.waiting.map((t) => noMoney(`🟡 Ready for you to merge · ${shortTitle(t.title)} (${t.project})${t.checker ? `\n\nChecked: ${clip(t.checker.split(/(?<=\.)\s/)[0], 200)}` : ""}`))
   if (s.dry) {
     const markdown = briefMarkdown(buildBrief(db, s.facts, now))
     console.log(`--- brief ---\n${markdown}\n${pings.map((p) => `--- ping ---\n${p}`).join("\n")}`)
@@ -113,20 +117,23 @@ export async function sendBrief(db: DB, s: { dry?: boolean; facts: Facts; now?: 
   mkdirSync(dir, { recursive: true })
   writeFileSync(`${dir}/${day}.md`, `${markdown}\n`) // the archive: `dobby brief <day>` prints it
   const link = s.link ?? process.env.DOBBY_DASHBOARD_URL
-  const to = { kind: "brief" as const, rich: { sections: richSections(b), plain: briefParts(b), link: link && /^https?:\/\//.test(link) ? link : undefined } }
+  // the posted brief is at most chat.briefMaxLines lines (default 15), the rest on the dashboard; the archive above keeps it all
+  const cap = chatSetting("briefMaxLines"), short = cap ? capBrief(briefSections(b), cap) : null
+  const to = { kind: "brief" as const, rich: { sections: short ?? richSections(b), plain: short ? [short.join("\n")] : briefParts(b), link: link && /^https?:\/\//.test(link) ? link : undefined } }
   // one retry: at 08:05 the Mac may be just awake with no network yet (the first live send failed with "fetch failed")
   const ok = (await send(markdown, fetch, undefined, to)) || (await new Promise((r) => setTimeout(r, 30_000)), await send(markdown, fetch, undefined, to))
   if (ok) db.prepare("INSERT OR REPLACE INTO kv VALUES (?, '1')").run(`brief:sent:${day}`)
   const stored: StoredBrief = { markdown, at: now, sentTo: ok ? "Discord #daily-update" : null, ok: Boolean(ok) }
   db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(`brief:json:${day}`, JSON.stringify(stored)) // the dashboard's Activity page shows this and where it went
-  // the detailed numbers (dollars, cache hits, windows) go to #system-status, once a day
+  // the detailed numbers (dollars, cache hits, windows), once a day: as the Chief of Staff in #daily-update (discord.routes.usage "daily", default) or #system-status ("status")
   const k = `usage:posted:${day}`
-  if (!db.prepare("SELECT 1 FROM kv WHERE k=?").get(k)) {
-    const cap = capacityFromDb(db)
-    if (await send([usageLine(db, s.facts.usage), autonomyLine(db, 1), cap].filter(Boolean).join("\n"), fetch, undefined, { kind: "health" })) db.prepare("INSERT OR REPLACE INTO kv VALUES (?, '1')").run(k)
+  if (chatSetting("usagePost") && !db.prepare("SELECT 1 FROM kv WHERE k=?").get(k)) { // chat.usagePost (default off): the dashboard's Usage page has the same numbers
+    const capacity = capacityFromDb(db)
+    if (await send([usageLine(db, s.facts.usage), autonomyLine(db, 1), capacity].filter(Boolean).join("\n"), fetch, undefined, { kind: usageKind() })) db.prepare("INSERT OR REPLACE INTO kv VALUES (?, '1')").run(k)
   }
   let sent = Number(ok)
-  for (const [i, p] of pings.entries()) sent += Number(await send(p, fetch, [{ text: "✅ Approve", data: `approve ${s.facts.waiting[i].id}` }, { text: "✖️ Decline", data: `decline ${s.facts.waiting[i].id}` }], { kind: "approval" }))
+  // chat.morningCards (default off): one Approve/Decline card per waiting PR; off = the brief lists them and each already has its #needs-you card
+  if (chatSetting("morningCards")) for (const [i, p] of pings.entries()) sent += Number(await send(p, fetch, [{ text: "✅ Approve", data: `approve ${s.facts.waiting[i].id}` }, { text: "✖️ Decline", data: `decline ${s.facts.waiting[i].id}` }], { kind: "approval" }))
   return { sent, markdown }
 }
 

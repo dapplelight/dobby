@@ -93,7 +93,7 @@ test("front desk: runs only read-only foreman commands plus add/idea; every othe
   const denied = fd.FRONT_DESK_ARGS[fd.FRONT_DESK_ARGS.indexOf("--disallowedTools") + 1].split(",")
   assert.deepEqual(allowed.filter((t) => t.startsWith("Bash")), ["list", "show", "status", "ideas", "idea", "add"].map((c) => `Bash(bin/dobby ${c}:*)`))
   assert.ok(!allowed.includes("Bash(bin/dobby:*)"))
-  for (const c of ["do", "queue", "approve", "decline", "run", "pause", "resume", "company", "scout", "review", "ask", "tick"]) assert.ok(denied.includes(`Bash(bin/dobby ${c}:*)`), c)
+  for (const c of ["do", "queue", "approve", "decline", "run", "pause", "resume", "company", "scout", "coach", "review", "ask", "tick"]) assert.ok(denied.includes(`Bash(bin/dobby ${c}:*)`), c)
   for (const x of ["Read(~/.config/**)", "Read(~/.ssh/**)", "Read(**/.env*)", "Read(**/secrets.env)"]) assert.ok(denied.includes(x), x) // Read rules also cover Grep and Glob
 })
 
@@ -102,7 +102,7 @@ test("front desk: a Dobby action is only a proposal; parsed strictly", () => {
   assert.deepEqual(cmd("  queue   12 "), { reply: "Will queue it.", proposal: { kind: "command", to: [], subject: "", body: "queue 12" } })
   for (const ok of ["approve 3", "decline 3", "deploynow tally", "deploynow tally migrate", "pause", "resume everything", "reviewfix acmeorg/tally 599", "reviewaccept a/b 1", "keepgoing 80", "undo-scout abc1234", "run 12", "company"])
     assert.ok(cmd(ok).proposal, ok)
-  for (const bad of ["queue 12; rm -rf ~", "queue 12 && git push", "deploynow ../x", "tick", "scout", "ask hi", "do queue 12", "queue", 12, "", "send abc", "discard abc"])
+  for (const bad of ["queue 12; rm -rf ~", "queue 12 && git push", "deploynow ../x", "tick", "scout", "coach", "ask hi", "do queue 12", "queue", 12, "", "send abc", "discard abc"])
     assert.equal(cmd(bad).proposal, null, String(bad))
 })
 
@@ -258,7 +258,7 @@ test("scout card: strict review now, then Approve / Reject; Approve merges only 
   db.prepare("INSERT INTO reviews (repo,pr,sha,choice,verdict,at) VALUES ('ownerdev/foreman',41,'h1','sonnet','pass','t')").run()
   assert.match(mergeScout(db, "ownerdev/foreman", 41, view("scout/x")), /Not merged/) // a non-Opus pass is not enough
   db.prepare("UPDATE reviews SET choice='opus' WHERE pr=41").run()
-  assert.match(mergeScout(db, "ownerdev/foreman", 41, view("foreman/9")), /not an open Scout/)
+  assert.match(mergeScout(db, "ownerdev/foreman", 41, view("foreman/9")), /not an open Coach/)
   assert.match(mergeScout(db, "ownerdev/foreman", 41, view("scout/x")), /Merged/)
   assert.ok(calls.some((a) => a.join(" ") === "pr merge 41 -R ownerdev/foreman --squash --delete-branch"))
   assert.match(rejectScout(db, "ownerdev/foreman", 41, view("scout/x")), /Rejected and closed/)

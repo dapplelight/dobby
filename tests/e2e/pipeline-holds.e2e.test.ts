@@ -84,7 +84,7 @@ test("9. a project with a deploy command: after the merge the deploy waits for t
     assert.equal(w.ticket(id).status, "shipped")
     assert.equal(w.prs()[0].state, "MERGED")
     assert.match(out, /tally: merged; the deploy waits for your tap/)
-    assert.match(w.outbox(), /tally is merged and ready to deploy/)
+    assert.match(w.outbox(), /tally: changes are merged but not live yet/)
     const log = `${w.dir.home}/deploys.log`
     const ran = () => { try { return w.sh("cat", [log], w.root).trim().split("\n").filter(Boolean) } catch { return [] } }
     assert.deepEqual(ran(), [], "nothing deployed before the tap")

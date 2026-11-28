@@ -34,11 +34,16 @@ Two outcomes are two tickets.
 
 ## Pick a size
 
-| Size | Use it for |
-|---|---|
-| `S` | Under an hour, one or two files. |
-| `M` | A few hours, several files. The default. |
-| `L` | A day or more. Never built as it is: split it first. |
+Sizes are your setting, not fixed: the names, how many there are, and what Dobby does with each one. `dobby sizes` lists yours. A new setup starts with these four (copied into your config by `dobby init`):
+
+| Size | Use it for | Dobby will |
+|---|---|---|
+| `S` | Under an hour, one or two files. | Build it on Sonnet. |
+| `M` | A few hours, several files. The default. | Build it on Sonnet. |
+| `L` | A day or more, needs a design first. | Build it on Opus. |
+| `XL` | Several days. | Have planning split it into smaller tickets first. |
+
+Each size has an action: `build` (builders take it as is), `split` (planning splits it first) or `ask` (held for you). A split size does nothing while planning is paused: `dobby status` and `dobby queue` say so instead of promising a build. It also has a `model`, a `budget` (the most one ticket may spend, in percent of your week) and a `builds` cap. Change the list with `dobby config set sizes '<json list, smallest first>'` or on the dashboard Settings page, change one ticket with `dobby size <id> <size>`, and change one size for one project with a line like `size_XL: action=build model=opus budget=8 builds=2` in that project's `dobby.md`. See [sizes](config.md#sizes).
 
 ## Set a priority
 

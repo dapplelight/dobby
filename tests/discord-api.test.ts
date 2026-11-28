@@ -82,11 +82,27 @@ test("a status line whose message was deleted (404, in the channel and in the th
   gone.clear()
 })
 
-test("an edit that fails for another reason is an error, not a silent repost", async () => {
+test("an edit refused for another reason (4xx) is an error, not a silent repost", async () => {
   d.setKv(db, "discord:msg:ticket:8", "bad")
   const real = globalThis.fetch
-  globalThis.fetch = (async () => new Response("{}", { status: 500 })) as typeof fetch
-  try { await assert.rejects(d.ticketStatus(db, ticket("building", 8), "x"), /discord PATCH .* 500/) } finally { globalThis.fetch = real }
+  globalThis.fetch = (async () => new Response("{}", { status: 403 })) as typeof fetch
+  try { await assert.rejects(d.ticketStatus(db, ticket("building", 8), "x"), /discord PATCH .* 403/) } finally { globalThis.fetch = real }
+})
+
+test("an edit lost to a blip (5xx, fetch failed) is kept, newest text wins, and goes out on the next try", async () => {
+  d.setKv(db, "discord:msg:ticket:9", "m9")
+  const real = globalThis.fetch
+  globalThis.fetch = (async () => { throw new TypeError("fetch failed") }) as typeof fetch
+  try {
+    await d.ticketStatus(db, ticket("building", 9), "old line") // no throw, no repost
+    await d.ticketStatus(db, ticket("verify", 9), "new line")
+  } finally { globalThis.fetch = real }
+  assert.equal(JSON.parse(d.kv(db, "discord:pending:ticket:9")!).text, "new line")
+  clear()
+  assert.equal(await d.retryEdits(db), 1)
+  assert.equal(last().method, "PATCH")
+  assert.match(JSON.stringify(last().body ?? ""), /new line/)
+  assert.equal(d.kv(db, "discord:pending:ticket:9"), undefined)
 })
 
 test("team and teamStatus never throw: a Discord error is logged and the answer is null", async () => {
@@ -168,6 +184,30 @@ test("setup renames an old channel and category in place so its threads keep the
   assert.equal(channels.find((c) => c.id === "old3")?.name, "daily-update")
 })
 
+test("setup renames its own webhooks under an old name to Dobby and drops ids of channels the layout no longer has", async () => {
+  channels.length = 0; hooks.clear(); clear()
+  await d.setup(db)
+  const ch = d.kv(db, "discord:ch:needs-you")!
+  hooks.set(ch, [{ id: "wOld", token: "tOld", user: { id: "bot1" }, name: "Foreman" } as never])
+  d.setKv(db, "discord:ch:team", "deleted-channel"); d.setKv(db, "discord:wh:team", "x/y")
+  clear()
+  await d.setup(db)
+  assert.ok(hits.some((h) => h.method === "PATCH" && h.path === "/webhooks/wOld" && h.body.name === "Dobby"))
+  assert.equal(d.kv(db, "discord:ch:team"), undefined)
+  assert.equal(d.kv(db, "discord:wh:team"), undefined)
+  assert.ok(d.kv(db, "discord:wh:needs-you"))
+})
+
+test("healApps: a project missing from discord.apps is added and set up; nothing to do = no change", async () => {
+  const saved: Record<string, unknown>[] = [], set: unknown[] = []
+  const fake = (async (_db: unknown, _f: unknown, apps: Record<string, unknown>) => { set.push(apps); return "Test Server" }) as never
+  assert.deepEqual(await d.healApps(db, ["tally", "newapp"], (a) => saved.push(a), fake), ["newapp"])
+  assert.deepEqual(saved[0].newapp, { label: "NEWAPP", ideas: true })
+  assert.ok((set[0] as Record<string, unknown>).tally, "the existing apps stay")
+  assert.deepEqual(await d.healApps(db, ["tally"], (a) => saved.push(a), fake), [])
+  assert.equal(saved.length, 1)
+})
+
 test("setup refuses a bot that is in more than one server; the invite link names the app", async () => {
   const real = globalThis.fetch
   globalThis.fetch = (async (url: string) => new Response(String(url).endsWith("/users/@me/guilds") ? JSON.stringify([{ id: "a" }, { id: "b" }]) : JSON.stringify({ id: "bot1" }))) as typeof fetch
@@ -214,7 +254,7 @@ test("lanes: taps on one ticket run in order, different tickets at once, and a f
   const order: string[] = [], errors: string[] = []
   const run = d.lanes((m) => errors.push(m))
   const slow = (name: string, ms: number, fail = false) => async () => { await new Promise((r) => setTimeout(r, ms)); order.push(name); if (fail) throw new Error("boom") }
-  await Promise.all([run("a", slow("a1", 30, true)), run("a", slow("a2", 1)), run("b", slow("b1", 5))])
+  await Promise.all([run("a", slow("a1", 300, true)), run("a", slow("a2", 1)), run("b", slow("b1", 5))])
   assert.deepEqual(order, ["b1", "a1", "a2"], "lane b did not wait for lane a; a2 waited for a1")
   assert.deepEqual(errors, ["discord: boom"])
 })

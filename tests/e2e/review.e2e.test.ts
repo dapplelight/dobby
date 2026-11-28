@@ -73,12 +73,12 @@ test("the sweep reviews open PRs it has not seen, once each head, and a reviewer
     const first = w.dobby("review-scan")
     assert.equal(first.code, 0, first.out)
     assert.match(first.out, /acme\/tally #1/)
-    assert.deepEqual(w.roles().filter((r) => r === "review"), ["review"])
+    assert.deepEqual(w.roles().filter((r) => r === "review"), ["review", "review"]) // unreadable once: one automatic re-review
     // an unreadable answer is a failed review, never a pass: the PR must not look approved
     const walk = w.prs()[0].comments.find((c) => c.body.includes("## Claude Review"))?.body ?? ""
     assert.match(walk, /❌ fail:.*the review was not readable|Raw reviewer answer/)
     assert.match(w.outbox(), /🔴 Review failed · tally/, "nothing to auto-fix from an unreadable answer, so the owner is pinged")
     const second = w.dobby("review-scan")
-    assert.deepEqual(w.roles().filter((r) => r === "review"), ["review"], `the same head is not reviewed again: ${second.out}`)
+    assert.deepEqual(w.roles().filter((r) => r === "review"), ["review", "review"], `the same head is not reviewed again: ${second.out}`)
   } finally { w.clean() }
 })

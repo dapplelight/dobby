@@ -299,9 +299,9 @@ test("metrics: shipped excludes fix pushes everywhere (outcomes, rework, spend p
 })
 
 test("digest: fix pushes are reported as rework, not as shipped", () => {
-  assert.match(digest([], () => undefined, 3), /nothing merged\.\n🔁 3 review fixes pushed onto open PRs/)
+  assert.match(digest([], () => undefined, 3), /nothing merged\.\n🔁 3 review fixes added to PRs that are still open/)
   const d = digest([{ id: 1, project: "tally", title: "Dark mode", note: null }], () => undefined, 1)
-  assert.match(d, /Shipped today: tally 1[\s\S]*🔁 1 review fix pushed/)
+  assert.match(d, /Shipped today: tally 1[\s\S]*🔁 1 review fix added/)
   assert.doesNotMatch(digest([{ id: 1, project: "tally", title: "Dark mode", note: null }], () => undefined), /rework/)
 })
 
@@ -369,7 +369,7 @@ test("readUsage: unreadable for more than 30 minutes tells the owner once; a goo
   L.readUsage(db, () => "", t0 + 31 * min, tell, () => false)
   L.readUsage(db, () => "", t0 + 90 * min, tell, () => false)
   assert.equal(told.length, 1, "once")
-  assert.match(told[0], /^usage-unreadable: I cannot read your Claude usage numbers/)
+  assert.match(told[0], /^usage-unreadable: Builders slowed to 1 at a time because usage is unreadable since \d\d:\d\d .*; run \/usage in Claude to fix\. Blind limits: 1 worker, \d+ builds per 5 hours, 30 min pause after a failed build\./)
   L.readUsage(db, () => cliJson({ snapshotAgeMs: 1000 }), t0 + 100 * min, tell, () => false)
   assert.equal(kv(db, "usage:bad-since"), undefined)
   L.readUsage(db, () => "", t0 + 200 * min, tell, () => false)
@@ -394,12 +394,33 @@ test("readUsage: no reader installed = no pacing, said once; the reader coming b
   assert.equal(L.noUsageReader(new URL(import.meta.url).pathname), false)
 })
 
-test("readUsage: a snapshot older than 30 minutes counts as an outage and returns no numbers", () => {
+test("readUsage: a snapshot older than 30 minutes is an outage told once, with the cause; pacing goes on from an estimate", () => {
   const db = open(":memory:")
   const told: string[] = []
-  const u = L.readUsage(db, () => cliJson({ snapshotAgeMs: 45 * 60_000 }), Date.now(), (() => told.push("x")) as typeof L.fixed, () => false)
-  assert.equal(u, null)
+  const u = L.readUsage(db, () => cliJson({ snapshotAgeMs: 45 * 60_000 }), Date.now(), ((_d: unknown, t: string) => told.push(t)) as typeof L.fixed, () => ({ ok: false, kind: "expired" }))
+  assert.equal(u!.fiveUsed, 40) // nothing spent since the reading: the reading itself
+  assert.ok(u!.estimatedFrom! >= 45 * 60_000)
   assert.equal(told.length, 1)
+  assert.match(told[0], /usage login expired; open Claude Code once to renew it/)
+  assert.match(told[0], /run \/usage in Claude to fix/)
+  assert.match(told[0], /1 worker, paced on the last reading plus spend since, 30 min pause/) // an estimate is in use: no per-window build cap
+  assert.doesNotMatch(told[0], /builds per/)
+})
+
+test("estimateUsage: the last good reading plus the spend since it (with the margin); a window that reset starts from its own spend", async (ctx) => {
+  const { config, setConfig } = await import("../src/config.ts"), before = config()
+  setConfig({ ...before, pacing: { plan: "max20x" } }) // no measured steps: the plan's $ per % (Max 20x: $26 a weekly %, $2.60 a 5-hour %)
+  ctx.after(() => setConfig(before))
+  const db = open(":memory:")
+  const t0 = Date.parse("2026-11-10T10:00:00Z"), h = 3600_000
+  db.prepare("INSERT OR REPLACE INTO kv VALUES ('usage:good', ?)").run(JSON.stringify({ fiveUsed: 40, fiveMsToReset: 2 * h, weekUsed: 50, weekMsToReset: 3 * 24 * h, at: t0 }))
+  logRun(db, { project: "tally", kind: "build", ok: true, cost_usd: 10 })
+  db.prepare("UPDATE runs SET at=?").run(new Date(t0 + h / 2).toISOString())
+  const e = L.estimateUsage(db, t0 + h)! // $10 x 1.25 = $12.50: +5% of the 5-hour window at $2.50, +1% of the week at $26
+  assert.deepEqual([e.fiveUsed, e.fiveMsToReset, e.weekUsed], [45, h, 51])
+  const later = L.estimateUsage(db, t0 + 3 * h)! // the 5-hour window reset at t0+2h; the $10 was spent before it
+  assert.deepEqual([later.fiveUsed, later.fiveMsToReset], [0, 4 * h])
+  assert.equal(L.estimateUsage(db, t0 + 8 * 24 * h), null, "no estimate from a reading over a week old")
 })
 
 test("readUsage: a stale snapshot asks for a live reading (every 10 minutes at most); a fresh one is no outage", () => {
@@ -451,4 +472,49 @@ test("goals import: a (due YYYY-MM-DD) in a goal becomes the milestone's due dat
     assert.match(got[0], /^✗ One: /); assert.match(got[0], why)
     assert.equal((d.prepare("SELECT COUNT(*) n FROM goals WHERE milestone IS NOT NULL").get() as { n: number }).n, 0)
   }
+})
+
+test("usage refresh: pacing.staleMinutes sets when a snapshot is stale; a successful refresh keeps builders unblind", async () => {
+  const { config, setConfig } = await import("../src/config.ts")
+  const db = open(":memory:"), min = 60_000, t0 = Date.parse("2026-10-20T10:00:00Z"), told: string[] = []
+  const tell = ((_d: unknown, t: string) => told.push(t)) as typeof L.fixed
+  let asked = 0
+  try {
+    setConfig({ ...config(), pacing: { staleMinutes: 10 } })
+    const u = L.readUsage(db, () => cliJson({ snapshotAgeMs: 15 * min }), t0, tell, () => (asked++, false)) // 15 min old: stale at 10, fresh at the default 30
+    assert.equal(asked, 1, "tried to refresh")
+    assert.ok(u!.estimatedFrom, "refresh failed: estimated, so blind")
+    setConfig(undefined)
+    asked = 0
+    const f = L.readUsage(open(":memory:"), () => cliJson({ snapshotAgeMs: 15 * min }), t0, tell, () => (asked++, false))
+    assert.equal(asked, 0, "15 min is fresh at the default 30")
+    assert.equal(L.blind(f, false), false)
+    let age = 45 * min
+    const ok = L.readUsage(open(":memory:"), () => cliJson({ snapshotAgeMs: age }), t0, tell, () => (age = 1000, true))
+    assert.equal(L.blind(ok, false), false, "refresh worked: not blind")
+  } finally { setConfig(undefined) }
+})
+
+test("usage refresh failed: one message with the blind limits; health says it; the next fresh reading lifts blind mode", async () => {
+  const { pipelineChecks } = await import("../src/health.ts")
+  const db = open(":memory:"), min = 60_000, t0 = Date.parse("2026-10-20T10:00:00Z"), told: string[] = []
+  const tell = ((_d: unknown, t: string) => told.push(t)) as typeof L.fixed
+  const opts = { now: t0 + 50 * min, dir, freeGb: () => 100, staleSrc: () => null, projects: {} }
+  const u = L.readUsage(db, () => "", t0, tell, () => ({ ok: false, kind: "expired" }))
+  assert.equal(L.blind(u, false), true)
+  L.readUsage(db, () => "", t0 + 40 * min, tell, () => ({ ok: false, kind: "expired" }))
+  L.readUsage(db, () => "", t0 + 50 * min, tell, () => ({ ok: false, kind: "expired" }))
+  assert.equal(told.length, 1, "once")
+  assert.match(told[0], /^Builders slowed to 1 at a time because usage is unreadable since \d\d:\d\d .*; run \/usage in Claude to fix\. Blind limits: 1 worker, 1 builds per 5 hours, 30 min pause after a failed build\. Cause: the usage login expired/)
+  const h = pipelineChecks(db, opts).find((c) => c.check === "usage")!
+  assert.equal(h.ok, false)
+  assert.match(h.text, /^Builders slowed to 1 at a time because usage is unreadable since/)
+  assert.match(h.text, /1 builds per 5 hours/, "no good reading: the window cap is in force")
+  db.prepare("INSERT OR REPLACE INTO kv VALUES ('usage:good', ?)").run(JSON.stringify({ fiveUsed: 40, fiveMsToReset: 3600_000, weekUsed: 20, weekMsToReset: 4 * 86_400_000, at: t0 }))
+  assert.match(pipelineChecks(db, opts).find((c) => c.check === "usage")!.text, /paced on the last reading plus spend since/, "a good reading to estimate from: no window cap")
+  db.prepare("DELETE FROM kv WHERE k='usage:good'").run()
+  // next tick, fresh reading: no restart, blind lifts and the health check clears
+  const fresh = L.readUsage(db, () => cliJson({ snapshotAgeMs: 1000 }), t0 + 60 * min, tell, () => ({ ok: false }))
+  assert.equal(L.blind(fresh, false), false)
+  assert.equal(pipelineChecks(db, { ...opts, now: t0 + 60 * min }).find((c) => c.check === "usage")!.ok, true)
 })

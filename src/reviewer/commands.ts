@@ -6,7 +6,8 @@
 // Model work never runs on a PR whose author the host does not trust (a stranger's PR on a public repo). Comment text is data:
 // it picks a command from a fixed list or becomes the question of a read-only run, never instructions. Writers' questions use
 // an answer that can never offer or queue a ticket: only the owner's @foreman chat (review.ts) can.
-import type { DB } from "../db.ts"
+import { kvGet as getKv, kvSet as setKv, type DB } from "../db.ts"
+import { proposeRule, ruleText } from "../findings.ts"
 import { learnKey, type Learning } from "./prompt.ts"
 import { unquoted, type Settings } from "./settings.ts"
 
@@ -26,7 +27,8 @@ export type Host = {
   answer: (repo: string, c: Chat) => Promise<string> // read-only answer posted in the comment's own thread; never offers or queues a ticket
   model: (repo: string, pr: number, prompt: (info: PrInfo) => string) => Promise<{ ok: boolean; text: string; info?: PrInfo; why?: string }> // read-only run on the PR head
   threads: (repo: string, pr: number) => { id: string; path: string; line: number | null }[] // our open inline threads
-  fix: (repo: string, pr: number) => Promise<string> // queue the open findings as a builder ticket (auto-fix rounds and scout/ rules apply)
+  fix: (repo: string, pr: number, only?: { lines: string[]; title: string; root: number }, extra?: string[]) => Promise<string> // queue the open findings as a builder ticket (auto-fix rounds and scout/ rules apply); only = just that thread's comment; extra = more instruction lines (the owner's review threads)
+  ownerThreads?: (repo: string, pr: number) => string[] // the repo owner's own unresolved review threads as "path:line text" (review.fixThreads)
   trusted: (repo: string, pr: number) => boolean // may a model read this PR's head (its author is not a stranger on a public repo)
   kind: (repo: string, text: string) => Promise<ReplyKind> // a cheap classifier; unsure = "question" (never a learning)
   chatOwns: (repo: string, c: Chat & { login: string }) => boolean // the owner's @foreman chat handles this comment
@@ -38,10 +40,10 @@ export type PrInfo = { title: string; body: string; headRefOid: string; baseRefN
 export const pausedKey = (repo: string, pr: number) => `review:paused:${repo}#${pr}`
 const fullKey = (repo: string, pr: number, day: string) => `review:full:${repo}#${pr}:${day}`
 const fixKey = (repo: string, pr: number, day: string) => `review:fixcmd:${repo}#${pr}:${day}`
+/** `@handle allow checks`: the head sha whose check-file edits (review.checkEdits) a writer allowed; a new push is judged again. */
+export const allowChecksKey = (repo: string, pr: number) => `review:allowchecks:${repo}#${pr}`
 /** Per-PR kv the commands leave behind; review-scan deletes them once the PR is closed or merged. */
-export const PR_KEYS = ["review:paused:", "review:full:", "review:fixcmd:"]
-const getKv = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-const setKv = (db: DB, k: string, v: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
+export const PR_KEYS = ["review:paused:", "review:full:", "review:fixcmd:", "review:allowchecks:"]
 const json = <T>(s: string | undefined, fallback: T): T => { try { return s ? JSON.parse(s) as T : fallback } catch { return fallback } }
 /** JSON lines from gh --jq; a line that does not parse is dropped, never thrown. */
 const lines = <T>(r: Out) => (r.ok ? r.out.split("\n").filter((l) => l.trim().startsWith("{")).map((l) => json<T | null>(l, null)).filter((x): x is T => !!x) : [])
@@ -56,15 +58,18 @@ export const HELP = (h: string) => [
   `\`@${h} describe\`: suggest a title and description`,
   `\`@${h} ask <question>\`: ask about the PR or a line (also: reply in one of my threads)`,
   `\`@${h} learn\` in one of my threads: treat that finding as intentional in later reviews (a 👎 on it works too)`,
+  `\`@${h} rule\` in one of my threads: save that finding as a rule for the whole repo ("we allow this here"); \`@${h} rule <words>\` saves your own words`,
   `\`@${h} resolve\`: resolve my open comments`,
   `\`@${h} fix\`: queue the open high/medium findings as a builder ticket`,
+  `\`@${h} fix\` in one of my threads: fix just that comment`,
+  `\`@${h} allow checks\`: the check-file edits (tests, coverage, CI config) of this commit are intended; a new push is judged again`,
   `\`@${h} pause\` / \`@${h} resume\`: stop or restart automatic reviews on this PR`,
   `\`@${h} ignore\` in the PR description: never auto-review this PR`,
   `\`@${h} quota\`: what is left today · \`@${h} configuration\`: the settings in force · \`@${h} help\``,
 ].join("\n")
 
-const VERBS = ["full review", "review", "summary", "describe", "ask", "learn", "resolve", "fix", "pause", "resume", "ignore", "rate limit", "quota", "configuration", "config", "help"]
-const CHEAP = ["help", "pause", "resume", "ignore", "configuration", "quota", "resolve", "learn"] // no model run: not budget-gated
+const VERBS = ["full review", "review", "summary", "describe", "ask", "learn", "rule", "resolve", "fix", "allow checks", "pause", "resume", "ignore", "rate limit", "quota", "configuration", "config", "help"]
+const CHEAP = ["help", "allow checks", "pause", "resume", "ignore", "configuration", "quota", "resolve", "learn", "rule"] // no model run: not budget-gated
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 /**
  * The command in a comment: `@handle <verb> [rest]` (or `@<botLogin> <verb>`). null = no mention outside quotes and code.
@@ -145,11 +150,11 @@ const reply = (h: Host, repo: string, c: Chat, body: string) =>
 const eyes = (h: Host, repo: string, c: Chat) =>
   h.run("gh", ["api", "-X", "POST", `repos/${repo}/${c.kind === "review" ? "pulls" : "issues"}/comments/${c.id}/reactions`, "-f", "content=eyes"])
 
-type Root = { body: string; path: string; login: string }
+type Root = { body: string; path: string; line?: number | null; login: string }
 /** Our root comment of a review thread (null = not ours, or unreadable). */
 function ourRoot(h: Host, repo: string, root: number): Root | null {
-  const r = h.run("gh", ["api", `repos/${repo}/pulls/comments/${root}`, "--jq", "{body, path, login: .user.login}"])
-  const j = r.ok ? json<{ body: string; path: string; login: string } | null>(r.out, null) : null
+  const r = h.run("gh", ["api", `repos/${repo}/pulls/comments/${root}`, "--jq", "{body, path, line: (.line // .original_line), login: .user.login}"])
+  const j = r.ok ? json<Root | null>(r.out, null) : null
   return j && j.login === h.me() && typeof j.body === "string" && j.body.includes(h.mark) ? j : null
 }
 /** One line of what our comment said: "[high] total is wrong" minus the markup. */
@@ -162,6 +167,16 @@ export function learn(db: DB, repo: string, l: Omit<Learning, "at">, max: number
   setKv(db, learnKey(repo), JSON.stringify([{ ...l, at: new Date(now).toISOString() }, ...all].slice(0, max)))
   return true
 }
+/** A repo's saved rules (dismissed findings and "we allow X here" rules), newest first. */
+export const rulesOf = (db: DB, repo: string) => json<Learning[]>(getKv(db, learnKey(repo)), [])
+/** Delete the n-th rule (1 = newest) of the list `rulesOf` returns. null = no such rule. */
+export function deleteRule(db: DB, repo: string, n: number): Learning | null {
+  const all = rulesOf(db, repo), [gone] = all.splice(n - 1, 1)
+  if (!gone || n < 1) return null
+  setKv(db, learnKey(repo), JSON.stringify(all))
+  return gone
+}
+const RULE_HINT = (h: string, problem: string) => `\nSave a rule for the whole repo? Reply \`@${h} rule\`: "${proposeRule(problem)}"`
 
 /**
  * A new 👎 from a writer on one of our inline comments = a learning. One listing call per repo per scan; a comment's reactions
@@ -240,6 +255,12 @@ export async function runCommand(db: DB, h: Host, repo: string, c: Item, s: Sett
   switch (cmd.verb) {
     case "help": return `Commands:\n${HELP(s.handle)}${HANDLE_NOTE(s)}`
     case "pause": setKv(db, pausedKey(repo, c.pr), new Date(now).toISOString()); return `Paused: no automatic reviews on this PR until \`@${s.handle} resume\`. \`@${s.handle} review\` still works.`
+    case "allow checks": {
+      const info = prInfo(h, repo, c.pr)
+      if (!info) return "Couldn't read this PR."
+      setKv(db, allowChecksKey(repo, c.pr), info.headRefOid)
+      return `Allowed: the check-file edits in ${info.headRefOid.slice(0, 7)} are no longer findings. \`@${s.handle} full review\` re-reviews this commit now; a new push is judged again.`
+    }
     case "resume": db.prepare("DELETE FROM kv WHERE k=?").run(pausedKey(repo, c.pr)); return "Resumed: the next scan reviews new pushes."
     case "ignore": return `Put \`@${s.handle} ignore\` in the PR description to stop automatic reviews of this PR (or \`@${s.handle} pause\` here).`
     case "configuration": return `Review settings for ${repo}:\n\`\`\`json\n${JSON.stringify(s, null, 2)}\n\`\`\``
@@ -257,7 +278,16 @@ export async function runCommand(db: DB, h: Host, repo: string, c: Item, s: Sett
       if (!s.learn) return off("learn")
       const root = c.kind === "review" ? ourRoot(h, repo, c.root) : null
       if (!root) return `Reply \`@${s.handle} learn\` in one of my review threads (or 👎 my comment) to mark that finding as intentional.`
-      return learn(db, repo, { path: root.path, problem: problemOf(root.body, h.mark) }, s.maxLearnings, now) ? "Noted: later reviews of this repo treat this as intentional." : "Already noted as intentional."
+      const problem = problemOf(root.body, h.mark)
+      return learn(db, repo, { path: root.path, problem }, s.maxLearnings, now) ? `Noted: later reviews of this repo treat this as intentional.${RULE_HINT(s.handle, problem)}` : "Already noted as intentional."
+    }
+    case "rule": { // the one tap on a dismissal's proposal: "we allow X here" for the whole repo (or the words after the verb)
+      if (!s.learn) return off("rule")
+      const root = c.kind === "review" ? ourRoot(h, repo, c.root) : null
+      if (!root) return `Reply \`@${s.handle} rule\` in one of my review threads to save that finding as a rule for the repo.`
+      const rule = cmd.rest.trim() ? ruleText("", cmd.rest) : proposeRule(problemOf(root.body, h.mark))
+      const fresh = learn(db, repo, { path: "any file", problem: rule }, s.maxLearnings, now)
+      return fresh ? "Saved as a rule for this repo: later reviews leave it out." : "That rule is already saved."
     }
     case "review":
     case "full review": {
@@ -285,7 +315,12 @@ export async function runCommand(db: DB, h: Host, repo: string, c: Item, s: Sett
       if (!s.fix) return off("fix")
       const k = fixKey(repo, c.pr, today(now)), used = Number(getKv(db, k) ?? 0)
       if (used >= s.fixesPerDay) return `Fix limit reached: ${s.fixesPerDay} per PR per day (review.fixesPerDay).`
-      const r = await h.fix(repo, c.pr)
+      // in one of our own threads (review.fixOne on) it fixes just that comment; anywhere else it is the PR-level fix, as before
+      const root = s.fixOne && c.kind === "review" ? ourRoot(h, repo, c.root) : null
+      const text = root?.body.replace(h.mark, "").replace(/<sub>[\s\S]*?<\/sub>/g, "").replaceAll("**", "").trim().slice(0, 4000)
+      const only = root && text ? { lines: [`${root.path}:${root.line ?? "?"} ${text}`], title: `Fix review comment ${root.path}:${root.line ?? "?"} on ${repo}#${c.pr}`, root: c.root } : undefined
+      const extra = !only && s.fixThreads ? h.ownerThreads?.(repo, c.pr) ?? [] : []
+      const r = await h.fix(repo, c.pr, only, extra.length ? extra : undefined)
       if (r.startsWith("🛠")) setKv(db, k, String(used + 1))
       return r
     }
@@ -405,7 +440,7 @@ async function handle(db: DB, h: Host, slug: string, c: Item, s: Settings, verb:
     if (kind === "ack") { out.push(`${slug} #${c.pr}: reply needs no answer`); return "done" }
     if (kind === "dismiss" && s.learn) {
       const fresh = learn(db, slug, { path: root.path, problem: problemOf(root.body, h.mark) }, s.maxLearnings, now)
-      if (fresh) reply(h, slug, c, "Noted: later reviews of this repo treat this as intentional.")
+      if (fresh) reply(h, slug, c, `Noted: later reviews of this repo treat this as intentional.${RULE_HINT(s.handle, problemOf(root.body, h.mark))}`)
       out.push(`${slug} #${c.pr}: ${fresh ? "learned" : "already known"} (${root.path})`)
       return "done"
     }

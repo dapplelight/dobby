@@ -8,7 +8,7 @@ Dobby lets agents run code they wrote themselves on your machine. A prompt injec
 
 ## What a builder can reach
 
-A builder is a `claude -p` run started by Dobby. Every shell command it runs goes through Claude Code's OS sandbox: Seatbelt on macOS, bubblewrap and socat on Linux.
+A builder is a `claude -p` run started by Dobby. Every shell command it runs goes through Claude Code's OS sandbox: Seatbelt on macOS, bubblewrap, socat and ripgrep on Linux.
 
 | | Builder |
 |---|---|
@@ -26,7 +26,7 @@ Paths a builder cannot read:
 ~/.docker            ~/.wrangler      Dobby's data folder
 ```
 
-The sandbox settings are passed on the command line, so a repo's own `.claude/settings.json` cannot loosen them. If the sandbox cannot start, the run stops. It does not fall back to running without one.
+The sandbox settings are passed on the command line, so a repo's own `.claude/settings.json` cannot loosen them. Before a run, Dobby tests the sandbox by running the real sandbox runner once. If this machine cannot run it (see Limitations), builders get only the credential scrub and `dobby doctor` shows the ✗ and the fix. If the probe passes and the sandbox then fails to start, the run stops. It does not retry without one.
 
 ## No credentials in the builder's environment
 
@@ -42,7 +42,16 @@ Builders commit without signing, because a signing agent such as 1Password or gp
 
 ## Installs and tests
 
-Dobby runs each project's install and test commands itself, inside the same sandbox, after the builder finishes. Installs may reach package registries only: npm, Yarn, PyPI, crates.io, the Go proxy and GitHub. Tests get no network. To allow another registry host, add it to `installDomains` in your config.
+Dobby runs each project's install and test commands itself, inside the same sandbox, after the builder finishes. Installs may reach package registries only: npm, Yarn, PyPI, crates.io, the Go proxy and GitHub. Tests get no network. To allow another registry host, add it to `installDomains` in your config. To make this a guarantee, set `build.sandboxSteps` to `on`: the steps then always run sandboxed, whatever `DOBBY_BUILDER_SANDBOX` says, and a machine without a working sandbox fails them with the reason instead of running them open. `dobby doctor` shows a "step sandbox" row for this machine.
+
+An install runs in two phases, so no package code runs outside the sandbox:
+
+1. Outside the sandbox, with install scripts off and credentials removed, the package manager only unpacks the packages.
+2. Inside the sandbox, only the packages' install and build scripts run.
+
+This works for npm, pnpm, Yarn, and uv with wheels only. pip, and an install command with no way to turn scripts off, stays one sandboxed run. If the sandbox blocks a write in phase 2, the install stops and names the package and path. It is never retried outside the sandbox. `build.installPhases` set to `one` goes back to a single sandboxed run.
+
+Sandboxed steps run with `HOME` set to an empty scratch folder, so a tool that looks for `~/.npmrc` finds nothing instead of failing. Ticket worktrees live outside your home folder, in `/var/tmp/dobby-<user>/wt` by default (`paths.worktrees`), so a step never walks into hidden files in `~`.
 
 ## Pushing, merging and deploying
 
@@ -51,7 +60,7 @@ Only Dobby's own process pushes, opens pull requests, merges and deploys. Builde
 - Dobby merges only its own pull requests and yours. It never merges a pull request from anyone else.
 - A merge needs a passing review of the exact commit being merged. If the branch moved after the review, the merge does not happen.
 - What waits for your tap is set by your safety preset. See [What waits for you](what-waits.md).
-- `dobby init` turns merges off on a fresh install until you run `dobby resume merges`. An install that skipped `init` has no such pause.
+- When `dobby init` finishes on a fresh install, it turns merges off until you run `dobby resume merges`. An install that skipped `init`, or where `init` stopped early, has no such pause.
 - After a merge, the deploy waits for your tap, also when `safety.deploy` is unset. Only an explicit `"auto"` makes a project with a `deploy:` command deploy at once.
 
 ## The command guard
@@ -83,6 +92,7 @@ On a public repo, anyone can open a pull request, and its text and code may be w
 ## Limits
 
 - Native Windows has no sandbox. Dobby supports macOS and Linux, including WSL2.
-- On Linux without bubblewrap and socat, builders run with credentials removed but without the OS sandbox. On Ubuntu 24.04 and later, AppArmor can block bubblewrap even when it is installed, and Dobby falls back the same way. `dobby doctor` shows the sandbox row and the fix. See [Install on Linux or WSL2](install-linux.md).
+- On Linux without bubblewrap, socat and ripgrep, builders run with credentials removed but without the OS sandbox. On Ubuntu 24.04 and later, AppArmor can block bubblewrap, or the nested user namespace the sandbox needs, even when it is installed. The probe catches both and builders fall back the same way. `dobby doctor` and `dobby init` show the sandbox row as ✗ with the fix. See [Install on Linux or WSL2](install-linux.md).
 - On macOS, a builder's commands can connect to any service listening on localhost, such as a local database. Do not keep production data in a local service on the machine that runs Dobby.
+- With `builderVerify` on, the builder's browser and the app it starts run on the host, outside the step sandbox, the same way the app check does. The app gets no Claude login and an empty `HOME`. See [Let the builder check its own change](verify-skill.md).
 - The sandbox limits what a builder can reach. It does not check whether the code is correct. That is the job of the tests, the Tester and the review.

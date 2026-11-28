@@ -96,7 +96,7 @@ export function candidates(i: Input): Category[] {
 
 // ---- classification ---------------------------------------------------------------------------------------------------------------
 export type Result = { categories: Category[]; why: Partial<Record<Category, string>>; unsure: Category[]; denied?: string; noAnswer?: Category[] }
-export type Opts = { fetcher?: typeof fetch; db?: import("./db.ts").DB; useJev?: boolean; ask?: (prompt: string) => Promise<string | undefined>; safety?: Safety }
+export type Opts = { fetcher?: typeof fetch; db?: import("./db.ts").DB; ticket?: number; useJev?: boolean; ask?: (prompt: string) => Promise<string | undefined>; safety?: Safety }
 
 const QUESTION: Record<(typeof FUZZY)[number], string> = {
   payments: "Does this change handle real money: charging, billing, refunds, payouts, subscriptions or payment provider code? Say no if payment is only a word in docs, copy or a list.",
@@ -116,7 +116,7 @@ async function jev(i: Input, cats: Category[], f?: typeof fetch): Promise<Record
   return Object.fromEntries(cats.map((c) => [c, a[c].fromJev ? (a[c].value as Verdict) : undefined]))
 }
 async function modelAsk(i: Input, cats: Category[], o: Opts): Promise<Record<string, Verdict>> {
-  const ask = o.ask ?? (o.db ? defaultModel(o.db) : undefined)
+  const ask = o.ask ?? (o.db ? defaultModel(o.db, o.ticket) : undefined)
   if (!ask) return {}
   try {
     const text = await ask(`Judge a software change. ${summary(i)}\n\nFor each category answer "yes", "no" or "unsure":\n${cats.map((c) => `- ${c}: ${QUESTION[c as (typeof FUZZY)[number]]}`).join("\n")}\nAnswer with ONLY one JSON object like {"${cats[0]}":"no"}.`)
@@ -124,9 +124,9 @@ async function modelAsk(i: Input, cats: Category[], o: Opts): Promise<Record<str
     return Object.fromEntries(cats.map((c) => [c, j && ["yes", "no", "unsure"].includes(j[c]) ? (j[c] as Verdict) : undefined]))
   } catch { return {} }
 }
-const defaultModel = (db: import("./db.ts").DB) => async (prompt: string) => {
+const defaultModel = (db: import("./db.ts").DB, ticket?: number) => async (prompt: string) => {
   const { claude } = await import("./lib.ts")
-  const r = await claude(db, { project: "dobby", kind: "safety-classify", model: "haiku", args: ["--setting-sources", "project", "--tools", ""], prompt })
+  const r = await claude(db, { project: "dobby", kind: "safety-classify", ticket, model: "haiku", args: ["--setting-sources", "project", "--tools", ""], prompt })
   return r.ok ? r.text : undefined
 }
 
@@ -134,7 +134,9 @@ const defaultModel = (db: import("./db.ts").DB) => async (prompt: string) => {
  * The categories this change touches. files/sql are optional (queue time has only the text). Never throws: a classifier that
  * errors falls back (Jev -> the model -> the words alone), so a failure can only make Dobby more careful, never skip a check.
  */
-export async function classify(i: Input, o: Opts = {}): Promise<Result> {
+export async function classify(input: Input, o: Opts = {}): Promise<Result> {
+  // a caller that parsed git output badly can pass an undefined path (#1489): drop it instead of crashing the tick
+  const i = input.files ? { ...input, files: input.files.filter((f) => typeof f === "string") } : input
   const s = o.safety ?? config().safety
   const table = resolve(s)
   const why: Result["why"] = {}

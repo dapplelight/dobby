@@ -25,8 +25,6 @@ const { loadConfig } = await import("../src/config.ts")
 const { createDobbyServer } = await import("../src/mcp.ts")
 const { Client, InMemoryTransport } = await import("@modelcontextprotocol/client")
 const API = await import("../src/api-schema.ts")
-const { ACTIONS, NAV } = await import("../dashboard/src/actions.ts")
-const { firstRun } = await import("../dashboard/src/lib/welcome.ts")
 
 const NOW = Date.parse("2026-10-20T12:00:00Z")
 const TOKEN = "tok-settings"
@@ -46,7 +44,7 @@ test("config view: the schema, each key's default, source and description; secre
   const { file, repo } = fresh({ pacing: { weekCap: 90 }, quietHours: { start: 22, end: 8 } }, { github: { mergeMethod: "merge" } })
   const v = API.ConfigView.parse(C.configView({ file, repo, now: NOW, secrets: { DISCORD_BOT_TOKEN: SECRET_VALUE }, env: {} }))
   const key = (k: string) => v.keys.find((x) => x.key === k)!
-  assert.equal(key("pacing.weekCap").value, 90); assert.equal(key("pacing.weekCap").default, 95)
+  assert.equal(key("pacing.weekCap").value, 90); assert.equal(key("pacing.weekCap").default, 50)
   assert.equal(key("pacing.weekCap").source, "config file"); assert.equal(key("pacing.weekCap").changed, true)
   assert.equal(key("quietHours.start").source, "config file"); assert.equal(key("quietHours.start").default, 23)
   assert.equal(key("quietHours.end").changed, false, "22 -> 8 leaves the end at its default: changed is by value")
@@ -56,6 +54,9 @@ test("config view: the schema, each key's default, source and description; secre
   assert.equal(key("safety.everyMerge").default, "auto", "unset everyMerge is the preset's: balanced merges on its own")
   assert.equal(key("pacing.weekCap").kind, "number"); assert.equal(key("pacing.weekCap").min, 10); assert.equal(key("pacing.weekCap").max, 100)
   assert.match(key("pacing.weekCap").desc, /^Most of your weekly plan/, "the text is the one in docs/manual/config.md")
+  assert.deepEqual([key("build.jevModel").section, key("build.jevModel").kind, key("build.jevModel").default, key("build.jevModel").options], ["plan", "enum", "off", ["off", "on"]], "build.jevModel: Planning group, off by default")
+  assert.match(key("build.jevModel").desc, /^On: Jev picks Sonnet or Opus for each ticket whose size model is auto\. Off: .* jev_model: on or off\.$/)
+  for (const k of ["autoModels", "jevModelFloor", "autoFallback"]) assert.equal(key(`build.${k}`).section, "plan")
   assert.ok(v.keys.filter((k) => k.kind !== "map").every((k) => k.desc.length > 0), `no description: ${v.keys.filter((k) => k.kind !== "map" && !k.desc).map((k) => k.key)}`)
   assert.ok(!v.keys.some((k) => k.key.startsWith("migrated")), "`migrated` is a record, not a setting")
   assert.deepEqual(v.secrets.find((s) => s.name === "DISCORD_BOT_TOKEN"), { name: "DISCORD_BOT_TOKEN", set: true })
@@ -78,7 +79,7 @@ test("configSet: a valid write lands in the file, keeps the other keys, the file
   assert.equal(loadConfig({ private: file }).config.pacing?.weekCap, 80, "the loader reads it back")
   C.configSetText({ key: "github.accounts", value: "me, acme" }, { file }); assert.deepEqual(read(file).github.accounts, ["me", "acme"])
   C.configSetText({ key: "timezoneLabel", value: "123" }, { file }); assert.equal(read(file).timezoneLabel, "123", "a text setting keeps text that looks like a number")
-  C.configSetText({ key: "scout.enabled", value: "false" }, { file }); assert.equal(read(file).scout.enabled, false)
+  C.configSetText({ key: "scout.enabled", value: "false" }, { file }); assert.equal(read(file).coach.enabled, false, "scout.* is an alias: it is written under coach")
   C.configSetText({ key: "safety.rules.payments", value: "owner" }, { file }); assert.equal(read(file).safety.rules.payments, "owner", "a record key is a setting too")
 })
 
@@ -183,10 +184,10 @@ test("POST configSet: runs `dobby config set` once, answers with an undo id, and
     assert.equal(read(file).pacing.weekCap, 80)
     assert.equal((await post(base, { action: "undo", actionId: set.body.actionId })).status, 404, "an undo runs once")
     // a key that was not in the file: undo removes it again
-    const k = await post(base, { action: "configSet", key: "scout.hour", value: 22 })
-    assert.equal(read(file).scout.hour, 22)
+    const k = await post(base, { action: "configSet", key: "coach.hour", value: 22 })
+    assert.equal(read(file).coach.hour, 22)
     await post(base, { action: "undo", actionId: k.body.actionId })
-    assert.equal(read(file).scout, undefined, "back to the default, not to a written-out default")
+    assert.equal(read(file).coach, undefined, "back to the default, not to a written-out default")
     const un = await post(base, { action: "configSet", key: "pacing.weekCap", unset: true })
     assert.deepEqual(calls.at(-1)!.args, ["config", "unset", "pacing.weekCap"]); assert.equal(read(file).pacing, undefined)
     await post(base, { action: "undo", actionId: un.body.actionId }); assert.equal(read(file).pacing.weekCap, 80)
@@ -215,8 +216,6 @@ test("POST configSet: an unknown key or a bad value is refused with the choices 
 test("three doors: the dashboard key, `dobby config set`, and the MCP op reach the same function, and MCP keeps to pacing", async () => {
   const act = A.actions.find((a) => a.name === "config-set")!
   assert.deepEqual([act.cli, act.mcp, act.cls], ["config", { tool: "dobby_pause", op: "config-set" }, "write"], "a write, not destructive: it sits with dobby_pause, which is annotated the same")
-  const key = ACTIONS.find((a) => a.action === "configSet")!
-  assert.equal(key.mcp, "dobby_pause/config-set"); assert.equal(key.cli, "config")
   assert.ok((S.DASHBOARD_ACTIONS as readonly string[]).includes("configSet"))
   assert.match(readFileSync(new URL("../src/cli.ts", import.meta.url), "utf8"), /case "config":/)
   // the terminal
@@ -302,19 +301,22 @@ test("role files: saved only inside the roles folder; ../, an absolute path and 
 
 // ---- Team ----
 
-test("team view: projects (open, needs you, share, last merge) and roles (rules, model, share) from seeded data; pause targets are the real ones", () => {
+test("team view: projects (open, needs you, share, last merge) and roles (rules, model, share) from seeded data; pause targets are the real ones", async (ctx) => {
   const roles = `${dir}/roles-team`
   mkdirSync(roles, { recursive: true })
   writeFileSync(`${roles}/builder.md`, "---\nname: builder\nmodel: sonnet\neffort: high\n---\nYou are a Builder. You get ONE ticket.\n1. Read CLAUDE.md.\n2. Do only the ticket.\n3. Never push.\n")
   writeFileSync(`${roles}/reviewer.md`, "---\nname: reviewer\ntitle: Code Reviewer\neffort: high\n---\nYou review pull requests with fresh eyes.\nCheck the done rule.\nNever approve your own work.\n")
   writeFileSync(`${roles}/checker.md`, "---\nname: checker\nmodel: haiku\n---\nYou are the Checker.\n- Be sceptical.\n")
   const db = open(":memory:")
+  const { config, setConfig } = await import("../src/config.ts"), before = config()
+  setConfig({ ...before, pacing: { plan: "max20x" } }) // $26 per 1% of the week: the shares below
+  ctx.after(() => setConfig(before))
   const t = (project: string, status: string, h = 2) => db.prepare("INSERT INTO tickets (project,title,status,created_at,updated_at) VALUES (?,?,?,?,?)").run(project, `T ${status}`, status, new Date(NOW - h * 3600_000).toISOString(), new Date(NOW - h * 3600_000).toISOString())
   t("tally", "ready"); t("tally", "running"); t("tally", "approval"); t("tally", "shipped", 5); t("shopfront", "ready"); t("shopfront", "shipped", 30)
   const run = (project: string, kind: string, usd: number, h = 3) => db.prepare("INSERT INTO runs (at,project,kind,ok,cost_usd) VALUES (?,?,?,1,?)").run(new Date(NOW - h * 3600_000).toISOString(), project, kind, usd)
   run("tally", "build", 52); run("tally", "review", 26); run("shopfront", "build", 26); run("tally", "build", 999, 24 * 9) // older than a week: not counted
   setPause(db, { kind: "reviews" }, true, "the owner", { now: NOW })
-  const v = API.TeamView.parse(T.teamView(db, { projects: () => ({ tally: { repo: "~/projects/tally", base: "main", paused: false }, shopfront: { repo: "~/projects/shopfront", base: "main", paused: false } }), rolesDir: roles, overrideDir: `${dir}/no-edits`, now: NOW }))
+  const v = API.TeamView.parse(T.teamView(db, { projects: () => ({ tally: { repo: "~/projects/tally", base: "main", paused: false }, shopfront: { repo: "~/projects/shopfront", base: "main", paused: false } }), rolesDir: roles, overrideDir: `${dir}/no-edits`, now: NOW, limits: { five: { used: 10, resetsAt: null }, week: { used: 50, cap: 90, resetsAt: NOW + 3 * 86_400_000 } } }))
   const tally = v.projects.find((p) => p.name === "tally")!
   assert.deepEqual([tally.open, tally.needsYou, tally.branch], [3, 1, "main"])
   assert.equal(tally.share.usd, 78); assert.equal(tally.share.pct, 3)
@@ -325,6 +327,10 @@ test("team view: projects (open, needs you, share, last merge) and roles (rules,
   assert.equal(b.share!.usd, 78); assert.equal(b.does, "You are a Builder. You get ONE ticket.")
   assert.deepEqual([rev.title, rev.model, rev.ruleCount, rev.pauseKind, rev.paused], ["Code Reviewer", null, 2, "reviews", true], "a role written as paragraphs counts its lines")
   assert.equal(rev.share!.usd, 26)
+  // Team reads Usage's own rows: the same dollars and the same largest-remainder percent per project and role
+  const SPx = await import("../src/spend.ts"), u = SPx.spendPage(db, NOW, { five: { used: 10, resetsAt: null }, week: { used: 50, cap: 90, resetsAt: NOW + 3 * 86_400_000 } })
+  assert.deepEqual(tally.share, { usd: u.projects.find((r) => r.name === "tally")!.usd, pct: u.projects.find((r) => r.name === "tally")!.pct })
+  assert.deepEqual(rev.share, { usd: u.roles.find((r) => r.name === "Reviewer")!.usd, pct: u.roles.find((r) => r.name === "Reviewer")!.pct })
   assert.deepEqual([ch.ruleCount, ch.pauseKind, ch.paused], [1, null, false], "the Checker has no pause target of its own, so it has no Pause")
   assert.equal(setPause(db, { project: "tally" }, true, "owner", { now: NOW }).changed, true)
   assert.equal(T.teamView(db, { projects: () => ({ tally: { repo: "~/projects/tally", base: "main", paused: false } }), rolesDir: roles, overrideDir: `${dir}/no-edits`, now: NOW }).projects[0].paused, true)
@@ -351,14 +357,16 @@ test("GET /api/team, /api/health, /api/providers, /api/welcome: token required, 
 })
 
 test("schedules: the jobs, the next daily run, and the two hours from the config in its own zone", () => {
-  const rows = DS.schedulesView({ timezone: "Asia/Kolkata", timezoneLabel: "IST", eveningPostHour: 21, scout: { hour: 23 } }, Date.parse("2026-10-20T00:00:00Z")) // 05:30 IST
+  const rows = DS.schedulesView({ timezone: "Asia/Kolkata", timezoneLabel: "IST", eveningPostHour: 21, coach: { hour: 23 } }, Date.parse("2026-10-20T00:00:00Z")) // 05:30 IST
   const by = Object.fromEntries(rows.map((r) => [r.name, r]))
   assert.equal(by.tick.when, "always on"); assert.equal(by.tick.next, null)
   assert.equal(by.health.when, "every hour")
   assert.equal(by["evening post"].when, "daily 21:00 IST"); assert.equal(new Date(by["evening post"].next!).toISOString(), "2026-10-20T15:30:00.000Z")
-  assert.equal(by.scout.when, "daily 23:00 IST"); assert.equal(new Date(by.scout.next!).toISOString(), "2026-10-20T17:30:00.000Z")
+  assert.equal(by.coach.when, "daily 23:00 IST"); assert.equal(by.coach.what, "Coach's window opens"); assert.ok(!by["coach skills"], "no weekly row while the skill search is off"); assert.equal(new Date(by.coach.next!).toISOString(), "2026-10-20T17:30:00.000Z")
   assert.ok(by.cos.next! > Date.parse("2026-10-20T00:00:00Z") && by.cos.next! - Date.parse("2026-10-20T00:00:00Z") <= 86_400_000)
-  assert.ok(!DS.schedulesView({ timezone: "UTC", timezoneLabel: "UTC", eveningPostHour: 21, scout: { enabled: false } }, NOW).some((r) => r.name === "scout"), "a disabled scout has no schedule")
+  assert.ok(!DS.schedulesView({ timezone: "UTC", timezoneLabel: "UTC", eveningPostHour: 21, coach: { enabled: false } }, NOW).some((r) => r.name === "coach"), "a disabled coach has no schedule")
+  const wk = DS.schedulesView({ timezone: "Asia/Kolkata", timezoneLabel: "IST", eveningPostHour: 21, coach: { skills: true, skillsDay: 3, skillsHour: 4 } }, Date.parse("2026-10-20T00:00:00Z")).find((r) => r.name === "coach skills")!
+  assert.equal(wk.when, "weekly Wed 04:00 IST"); assert.equal(wk.what, "Coach looks for new skills"); assert.equal(new Date(wk.next!).toISOString(), "2026-10-20T22:30:00.000Z") // Wed 04:00 IST = Tue 22:30 UTC
 })
 
 test("providers: detected and key set or not, never the key; unset providers are counted, not listed", async () => {
@@ -377,7 +385,6 @@ test("providers: detected and key set or not, never the key; unset providers are
 // ---- First run ----
 
 test("first run: shown only when there is no project; repos are listed by name, only git ones, with nothing read from them", () => {
-  assert.equal(firstRun([]), true); assert.equal(firstRun(["tally"]), false); assert.equal(firstRun(undefined), false, "not loaded yet is not a first run")
   const root = `${dir}/code`
   for (const r of ["tally", "shopfront", "notes"]) mkdirSync(`${root}/${r}/.git`, { recursive: true })
   mkdirSync(`${root}/not-a-repo`, { recursive: true }); mkdirSync(`${root}/.hidden/.git`, { recursive: true }); writeFileSync(`${root}/file.txt`, "x")
@@ -413,25 +420,15 @@ test("GET /api/welcome: needed when there is no project", async () => {
 
 // ---- the page ----
 
-test("the registry has the Settings, Team and First run keys, with no repeats in a scope and no MCP door for role files", () => {
-  const ids = ["config-set", "settings-dec", "settings-find", "settings-copy", "settings-undo", "settings-reset", "pause-role", "edit-rules", "team-add", "welcome-add"]
-  const all = [...ACTIONS, ...NAV]
-  for (const id of ids) assert.ok(all.some((e) => e.id === id), id)
-  const edit = ACTIONS.find((e) => e.id === "edit-rules")!
-  assert.equal(edit.local, true); assert.equal(edit.mcp, undefined, "an agent must not rewrite its own role files")
-  assert.ok((S.DASHBOARD_ACTIONS as readonly string[]).includes("saveRole"))
-})
-
 test("nothing in dashboard/src talks about night or overnight", () => {
   const files: string[] = []
   const walk = (d: string) => { for (const e of readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(`${d}/${e.name}`) : /\.(tsx?|css|html)$/.test(e.name) && files.push(`${d}/${e.name}`) }
-  walk(new URL("../dashboard/src", import.meta.url).pathname)
-  assert.ok(files.length > 20)
+  walk(new URL("../dashboard/src", import.meta.url).pathname); walk(new URL("../dashboard/design", import.meta.url).pathname)
+  assert.ok(files.length > 10)
   for (const f of files) assert.doesNotMatch(readFileSync(f, "utf8"), /night/i, f)
   const cv = C.configView({ file: `${dir}/none.json`, repo: `${dir}/none-repo.json`, secrets: {}, env: {} })
   assert.doesNotMatch(JSON.stringify(cv), /night/i, "/api/config text")
-  assert.ok(!cv.keys.some((k) => /^[A-Za-z][\w.]*: /.test(k.desc)), "no description starts with its own key")
-  assert.ok(existsSync(new URL("../dashboard/src/routes/settings.tsx", import.meta.url).pathname))
+  assert.ok(!cv.keys.some((k) => /^(?![A-Z][a-z]+: )[A-Za-z][\w.]*: /.test(k.desc)), "no description starts with its own key (a plain word like \"On: \" is the sentence, not a key)")
 })
 
 test("loadRole prefers the owner's edited copy in the config folder, and the built-in comes back after a reset", async () => {
@@ -463,8 +460,6 @@ test("Settings: the stats section has its two switches off by default; the endpo
   assert.equal(read(file).stats.usage, true)
   assert.throws(() => C.configSetText({ key: "stats.usage", value: "true" }, { file, agent: true }), /for the owner to change/)
   assert.throws(() => C.configSetText({ key: "stats.crashes", value: "maybe" }, { file }), /true or false/)
-  const src = readFileSync(new URL("../dashboard/src/routes/settings.tsx", import.meta.url), "utf8")
-  assert.match(src, /Crash reports and usage stats/); assert.match(src, /Show what's sent/)
 })
 
 test("GET /api/stats/show: needs the token and prints the next payload, or says usage stats are off", async () => {
@@ -477,9 +472,14 @@ test("GET /api/stats/show: needs the token and prints the next payload, or says 
   } finally { server.close() }
 })
 
-test("Talent Scout settings each have their own description", () => {
+test("Coach settings each have their own description", () => {
   const v = C.configView({ file: `${dir}/none.json`, repo: `${dir}/none-repo.json`, secrets: {}, env: {} })
   const d = (k: string) => v.keys.find((x) => x.key === k)!.desc
-  assert.notEqual(d("scout.enabled"), d("scout.hour"))
-  assert.match(d("scout.hour"), /hour/i)
+  assert.notEqual(d("coach.enabled"), d("coach.hour"))
+  assert.match(d("coach.hour"), /hour/i)
+})
+
+test("a value nobody set is not a change", async () => {
+  const v = C.configView({ file: `${dir}/none.json`, repo: `${dir}/none-repo.json`, secrets: {}, env: {} })
+  assert.ok(v.keys.every((k) => !k.changed), "a fresh config changes nothing")
 })

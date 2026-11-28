@@ -114,12 +114,16 @@ Fix: type the test command yourself. Examples: `bundle exec rspec` (Ruby), `./gr
 
 Symptom: builds and verifies fail with a user namespace or `bwrap` error, mostly on Ubuntu 24.04 and newer.
 Cause: bubblewrap is installed, but the system forbids unprivileged user namespaces for it.
-Fix: install the tools, then allow bubblewrap with an AppArmor profile or, for a quick test, relax the setting.
+Fix: install the tools (ripgrep too: the sandbox runner will not start without `rg`), relax the setting, and on Ubuntu 25.04 and newer (26.04 too) turn off Ubuntu's AppArmor profile `bwrap-userns-restrict`.
 
-    sudo apt install bubblewrap socat
+    sudo apt install bubblewrap socat ripgrep
     sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+    sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
 
-The sysctl line lasts until reboot. To keep it, put `kernel.apparmor_restrict_unprivileged_userns=0` in a file in `/etc/sysctl.d/`. Check with `bwrap --ro-bind / / true`, which should print nothing.
+The sysctl line lasts until reboot. To keep it, put `kernel.apparmor_restrict_unprivileged_userns=0` in a file in `/etc/sysctl.d/`. Plain `bwrap` can pass while the runner is still blocked, so check with `dobby doctor` (it runs the real runner). The error `apply-seccomp: write /proc/self/setgroups ... Permission denied` means the same block.
+
+Also on Ubuntu: `dobby ship` failing with `unknown flag: --json` means the apt `gh` (2.46) is too old. Install gh 2.50 or newer from GitHub's apt repo (cli.github.com).
 
 ## Git commits fail: signing
 

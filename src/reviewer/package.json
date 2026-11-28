@@ -1,0 +1,31 @@
+{
+  "name": "@dobby-ai/reviewer",
+  "version": "0.1.0",
+  "description": "An independent pull request reviewer that runs on your own machine with Claude Code. No database, no GitHub Actions, nothing posted.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dapplelight/dobby",
+    "directory": "src/reviewer"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "dobby-review": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

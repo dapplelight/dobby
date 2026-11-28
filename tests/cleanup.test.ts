@@ -1,7 +1,7 @@
 // Daily cleanup (dailyPrune): old table rows, ticket worktrees and branches, oversized logs, weekly VACUUM. Offline: temp data dir and temp git repos.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { test } from "node:test"
 
@@ -9,7 +9,7 @@ const dir = mkdtempSync(`${tmpdir()}/dobby-cleanup-`)
 process.env.DOBBY_DIR = dir
 process.env.DOBBY_CONFIG = `${dir}/config.json`
 const { open, DATA, pruneTables, trimLogs, dailyPrune } = await import("../src/db.ts")
-const { addTicket, setTicket, sweepTicketWorktrees, sweepTicketBranches } = await import("../src/lib.ts")
+const { addTicket, setTicket, sweepTicketWorktrees, sweepTicketBranches, pruneTranscripts } = await import("../src/lib.ts")
 
 const D = 86_400_000, T = Date.parse("2026-10-25T10:00:00Z")
 const g = (cwd: string, ...a: string[]) => { const r = spawnSync("git", a, { cwd, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout }
@@ -63,6 +63,33 @@ test("worktrees: stale ended ticket goes; a live claim, open tickets and young d
   assert.ok(!g(repo, "worktree", "list").includes(shipped)) // git forgot it too
 })
 
+test("worktrees inside the project (<repo>/.worktrees): finished tickets' go with their node_modules; open tickets', unknown branches' and unregistered folders stay", () => {
+  const root = `${repo}/.worktrees`
+  mkdirSync(root, { recursive: true })
+  db.prepare("DELETE FROM kv WHERE k LIKE 'build:%'").run() // the test above left live claims; a new ticket can reuse an id such a claim names
+  const add = (name: string, branch: string, ageDays = 3) => { const d = `${root}/${name}`; g(repo, "worktree", "add", "-q", "-b", branch, d); old(d, ageDays); return d }
+  const shipped = ticket("shipped", 3), declined = ticket("declined", 3), ready = ticket("ready", 3)
+  const byName = add(`tally-${shipped}`, "wip-a"), byBranch = add("rules-always", `dobby/${declined}`)
+  const open_ = add(`tally-${ready}`, "wip-b"), mine = add("my-experiment", "feature-x"), young = add("rules-screen", `dobby/${ticket("failed", 3)}`, 0)
+  mkdirSync(`${byName}/node_modules/big`, { recursive: true }); writeFileSync(`${byName}/node_modules/big/f.bin`, Buffer.alloc(2 * 1048576, 1)); old(byName, 3) // adding the folder touched the dir
+  mkdirSync(`${root}/stray`); old(`${root}/stray`, 3) // a folder git does not know: not Dobby's, never touched
+  const freed = { bytes: 0 }
+  const got = sweepTicketWorktrees(db, `${DATA}/wt`, repos, T, freed).filter((n) => n.startsWith(".worktrees/")).sort()
+  assert.deepEqual(got, [".worktrees/rules-always", `.worktrees/tally-${shipped}`].sort())
+  assert.ok(!existsSync(byName) && !existsSync(byBranch))
+  for (const d of [open_, mine, young, `${root}/stray`]) assert.ok(existsSync(d), d)
+  assert.ok(freed.bytes >= 2 * 1048576, `freed ${freed.bytes}`)
+  assert.ok(!g(repo, "worktree", "list").includes(byName))
+})
+
+test("the daily prune line adds the space freed after the worktree count, in GB from 1,024 MB, and leaves the brackets out when nothing was freed", () => {
+  const line = (freed?: number, day = "2031-01-01") => dailyPrune(db, Date.parse(day), `${dir}/none.db`, () => ({ worktrees: 5, branches: 2, freed }))!
+  assert.match(line(11 * 1073741824, "2031-01-01"), /, 5 worktrees \(11\.0 GB freed\), 2 branches, /)
+  assert.match(line(300 * 1048576, "2031-01-02"), /, 5 worktrees \(300\.0 MB freed\), 2 branches, /)
+  assert.match(line(0, "2031-01-03"), /, 5 worktrees, 2 branches, /)
+  assert.match(line(undefined, "2031-01-04"), /, 5 worktrees, 2 branches, /)
+})
+
 test("branches: ended tickets' dobby/<id> go; ready, young and checked-out stay", () => {
   const declined = ticket("declined", 10), ready = ticket("ready", 10), young = ticket("failed", 2), head = ticket("shipped", 10)
   for (const id of [declined, ready, young, head]) g(repo, "branch", `dobby/${id}`)
@@ -111,4 +138,29 @@ test("vacuum: once a week, never with a running ticket", () => {
   assert.doesNotMatch(go(T + 2 * D), /vacuum/)
   assert.doesNotMatch(go(T + 6 * D), /vacuum/)
   assert.match(go(T + 8 * D), /dobby\.db vacuumed/)
+})
+
+test("transcripts: only Dobby's worktree folders go, by age; running, open and other folders stay", () => {
+  const base = `${dir}/claude-projects`, wt = `${dir}/wt-t`
+  mkdirSync(base); mkdirSync(wt)
+  const enc = realpathSync(wt).replace(/[/.]/g, "-")
+  const mk = (name: string, ageDays: number) => { const d = `${base}/${name}`; mkdirSync(d); writeFileSync(`${d}/s.jsonl`, "x"); old(`${d}/s.jsonl`, ageDays); old(d, ageDays); return d }
+  const shipped = ticket("shipped", 30), running = ticket("running", 30), ready = ticket("ready", 30), claimed = ticket("failed", 30)
+  db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(`build:${claimed}`, `${process.pid}:${Date.now()}`)
+  const oldShipped = mk(`${enc}-tally-${shipped}`, 20), oldBase = mk(`${enc}-tally-base-x`, 20)
+  const young = mk(`${enc}-tally-${ticket("shipped", 1)}`, 5)
+  const oldRunning = mk(`${enc}-tally-${running}`, 20), oldReady = mk(`${enc}-tally-${ready}`, 20), oldClaimed = mk(`${enc}-tally-${claimed}`, 20)
+  const other = mk("-Users-someone-projects-myapp", 400), lookalike = mk(`${enc}x-tally-${shipped}`, 400)
+  const digitRunning = mk(`${enc}-app-9999-${running}`, 20), digitRebase = mk(`${enc}-app-9999-${running}-rebase`, 20) // project name with digits: first number is not the ticket id
+  const resumed = ticket("failed", 30), recent = mk(`${enc}-tally-${resumed}`, 20)
+  old(`${recent}/s.jsonl`, 1) // folder is 20 days old but a session in it was appended to yesterday
+  const kv = db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)")
+  kv.run(`sess:${shipped}:build`, "dead-session"); kv.run(`sess:${resumed}:build`, "live-session")
+  assert.equal(pruneTranscripts(db, [wt], 0, T, base), 0, "0 = keep all")
+  assert.equal(pruneTranscripts(db, [wt], 14, T, base), 2)
+  for (const d of [oldShipped, oldBase]) assert.equal(existsSync(d), false, d)
+  for (const d of [young, recent, oldRunning, oldReady, oldClaimed, other, lookalike, digitRunning, digitRebase]) assert.equal(existsSync(d), true, d)
+  const sess = (id: number) => db.prepare("SELECT v FROM kv WHERE k=?").get(`sess:${id}:build`)
+  assert.equal(sess(shipped), undefined, "pruned folder: its resume id goes too")
+  assert.ok(sess(resumed), "kept folder: resume id stays")
 })

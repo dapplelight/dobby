@@ -101,7 +101,7 @@ type C = { id: number; login: string; body: string; created: string; url?: strin
 const at = (m: number) => `2026-10-16T10:${String(m).padStart(2, "0")}:00Z`
 const SINCE = at(0)
 function fake(o: { issue?: C[]; review?: C[]; writers?: string[]; verdict?: string; prBody?: string; model?: string; walk?: string; thumbs?: object[]; reactions?: object[]; budget?: boolean; settings?: Partial<Settings>; strangerPrs?: number[]; ownerChats?: number[]; head?: string; permFail?: string[] } = {}) {
-  const calls: string[][] = [], posts: { method: string; path: string; body: any }[] = [], reviews: { pr: number; full: boolean }[] = [], answers: string[] = [], prompts: string[] = []
+  const calls: string[][] = [], posts: { method: string; path: string; body: any }[] = [], reviews: { pr: number; full: boolean }[] = [], answers: string[] = [], prompts: string[] = [], fixes: unknown[] = [], extras: unknown[] = []
   const h: import("../src/reviewer/commands.ts").Host = {
     mark: "<!-- foreman-review -->", chatMark: "<!-- foreman-chat -->",
     me: () => "dobby-bot",
@@ -129,13 +129,14 @@ function fake(o: { issue?: C[]; review?: C[]; writers?: string[]; verdict?: stri
     answer: async (_r, c) => (answers.push(c.body), "haiku answered"),
     model: async (_r, _pr, prompt) => (prompts.push(prompt({ title: "Fix", body: o.prBody ?? "", headRefOid: "head123456", baseRefName: "main" })), { ok: true, text: o.model ?? "", info: { title: "Fix", body: o.prBody ?? "", headRefOid: "head123456", baseRefName: "main" } }),
     threads: () => [{ id: "T1", path: "a.ts", line: 1 }, { id: "T2", path: "b.ts", line: 2 }],
-    fix: async () => "🛠 Ticket #1 (tally): Fix review findings on a/b#7.",
+    fix: async (_r, _p, only, extra) => (fixes.push(only), extras.push(extra), "🛠 Ticket #1 (tally): Fix review findings on a/b#7."),
+    ownerThreads: () => ["src/a.ts:3 use a Map here", "b.ts:? rename this"],
     trusted: (_r, pr) => !(o.strangerPrs ?? []).includes(pr),
     kind: async (_r, text) => (/won'?t fix|by design/i.test(text) ? "dismiss" : /^(thanks|done)\b/i.test(text) ? "ack" : "question"),
     chatOwns: (_r, c) => (o.ownerChats ?? []).includes(c.id),
   }
   const replies = () => posts.filter((p) => p.method === "POST").map((p) => p.body.body.replace(/\n\n<!-- foreman-chat -->$/, ""))
-  return { h, calls, posts, reviews, answers, prompts, replies }
+  return { h, calls, posts, reviews, answers, prompts, replies, fixes, extras }
 }
 const cmd = (id: number, body: string, o: Partial<C> = {}): C => ({ id, login: "owner", body, created: at(id), url: `https://github.com/a/b/pull/7#issuecomment-${id}`, ...o })
 const scanOnce = async (f: ReturnType<typeof fake>, o: { now?: number } = {}) => {
@@ -184,6 +185,15 @@ test("commands: review is idempotent per head; full review runs whole and is cap
   assert.ok(db)
 })
 
+test("`@dobby allow checks`: a writer allows this head's check-file edits (kv per PR, cleaned on close); a stranger cannot", async () => {
+  const f = fake({ issue: [cmd(1, "@dobby allow checks", { login: "stranger" }), cmd(2, "@dobby allow checks")] })
+  const { db } = await scanOnce(f)
+  assert.equal(cm.parseCommand("dobby", "@dobby allow checks")?.verb, "allow checks")
+  assert.equal((db.prepare("SELECT v FROM kv WHERE k=?").get(cm.allowChecksKey("a/b", 7)) as { v: string }).v, "head123456")
+  assert.deepEqual(f.replies(), ["Allowed: the check-file edits in head123 are no longer findings. `@dobby full review` re-reviews this commit now; a new push is judged again."])
+  assert.ok(cm.PR_KEYS.some((p) => cm.allowChecksKey("a/b", 7).startsWith(p)) && cm.HELP("dobby").includes("`@dobby allow checks`"))
+})
+
 test("commands: pause/resume per PR in kv, resolve our threads, configuration, ignore, fix gated by its setting", async () => {
   const f = fake({ issue: [cmd(1, "@dobby pause"), cmd(2, "@dobby resolve"), cmd(3, "@dobby configuration")] })
   const { db } = await scanOnce(f)
@@ -228,7 +238,8 @@ test("learn: a dismissing reply (classifier) or `@dobby learn` in our thread sto
   const { db, out } = await scanOnce(f)
   const l = JSON.parse((db.prepare("SELECT v FROM kv WHERE k=?").get(pm.learnKey("a/b")) as { v: string }).v)
   assert.deepEqual(l.map((x: any) => [x.path, x.problem]), [["src/a.ts", "[high] total is wrong"]])
-  assert.deepEqual(f.replies(), ["Noted: later reviews of this repo treat this as intentional."])
+  const HINT = '\nSave a rule for the whole repo? Reply `@dobby rule`: "We allow this here: [high] total is wrong"'
+  assert.deepEqual(f.replies(), [`Noted: later reviews of this repo treat this as intentional.${HINT}`])
   assert.deepEqual(f.answers, ["Is this intentional?"]) // a question is answered, not learned
   assert.ok(out.includes("a/b #7: reply needs no answer")) // "thanks": no paid answer
   assert.equal(cm.learn(db, "a/b", { path: "src/a.ts", problem: "[high] total is wrong" }, 30), false)
@@ -237,9 +248,21 @@ test("learn: a dismissing reply (classifier) or `@dobby learn` in our thread sto
   // explicit command: only in one of our threads
   const e = fake({ review: [{ id: 24, login: "owner", body: "@dobby learn", created: at(2), pr: 7, root: 10 }, { id: 25, login: "owner", body: "@dobby learn", created: at(3), pr: 7, root: 11 }] })
   const r = await scanOnce(e)
-  assert.equal(e.replies()[0], "Noted: later reviews of this repo treat this as intentional.")
+  assert.equal(e.replies()[0], `Noted: later reviews of this repo treat this as intentional.${HINT}`)
   assert.match(e.replies()[1], /in one of my review threads/)
   assert.equal(JSON.parse((r.db.prepare("SELECT v FROM kv WHERE k=?").get(pm.learnKey("a/b")) as { v: string }).v).length, 1)
+})
+
+test("rule: `@dobby rule` in our thread saves the proposal (or the owner's words) for the whole repo, once; rules can be listed and deleted", async () => {
+  const e = fake({ review: [{ id: 24, login: "owner", body: "@dobby rule", created: at(2), pr: 7, root: 10 }, { id: 25, login: "owner", body: "@dobby rule", created: at(3), pr: 7, root: 10 }, { id: 26, login: "owner", body: "@dobby rule We allow soft deletes here", created: at(4), pr: 7, root: 10 }, { id: 27, login: "owner", body: "@dobby rule", created: at(5), pr: 7, root: 99 }] })
+  const { db } = await scanOnce(e)
+  assert.deepEqual(cm.rulesOf(db, "a/b").map((r) => [r.path, r.problem]), [["any file", "We allow soft deletes here"], ["any file", "We allow this here: [high] total is wrong"]])
+  assert.deepEqual(e.replies().slice(0, 3), ["Saved as a rule for this repo: later reviews leave it out.", "That rule is already saved.", "Saved as a rule for this repo: later reviews leave it out."])
+  assert.match(e.replies()[3], /in one of my review threads/)
+  assert.equal(cm.deleteRule(db, "a/b", 0), null)
+  assert.equal(cm.deleteRule(db, "a/b", 3), null)
+  assert.equal(cm.deleteRule(db, "a/b", 1)!.problem, "We allow soft deletes here")
+  assert.deepEqual(cm.rulesOf(db, "a/b").map((r) => r.problem), ["We allow this here: [high] total is wrong"])
 })
 
 test("learn from 👎: the first pass only sets the mark (nothing retroactive); later only a writer's NEW 👎 counts; unchanged counts are not re-read", async () => {
@@ -379,6 +402,33 @@ test("owner chat comments are left to the chat pass (handled once); summary keep
   assert.ok(r.out.some((l) => l.includes("401"))) // the detail is in the log only
 })
 
+test("fix in one of our threads fixes just that comment (review.fixOne on); anywhere else, or by default (off), it is the PR-level fix", async () => {
+  const inThread = fake({ review: [cmd(1, "@dobby fix", { root: 10, pr: 7 })], settings: { fixOne: true } })
+  await scanOnce(inThread)
+  assert.deepEqual(inThread.fixes, [{ lines: ["src/a.ts:? [high] total is wrong\n\nFix: x"], title: "Fix review comment src/a.ts:? on a/b#7", root: 10 }])
+  assert.deepEqual(inThread.replies(), ["🛠 Ticket #1 (tally): Fix review findings on a/b#7."]) // the host words the reply
+  const human = fake({ review: [cmd(1, "@dobby fix", { root: 11, pr: 7 })], settings: { fixOne: true } }) // a thread that is not ours
+  await scanOnce(human)
+  assert.deepEqual(human.fixes, [undefined])
+  const pr = fake({ issue: [cmd(1, "@dobby fix")] })
+  await scanOnce(pr)
+  assert.deepEqual(pr.fixes, [undefined])
+  const off = fake({ review: [cmd(1, "@dobby fix", { root: 10, pr: 7 })] }) // the default: fixOne off
+  await scanOnce(off)
+  assert.deepEqual(off.fixes, [undefined])
+  assert.match(cm.HELP("dobby"), /`@dobby fix` in one of my threads: fix just that comment/)
+})
+test("fix reads the owner's unresolved review threads as instructions only with review.fixThreads on, and never in a one-comment fix", async () => {
+  const on = fake({ issue: [cmd(1, "@dobby fix")], settings: { fixThreads: true } })
+  await scanOnce(on)
+  assert.deepEqual(on.extras, [["src/a.ts:3 use a Map here", "b.ts:? rename this"]])
+  const off = fake({ issue: [cmd(1, "@dobby fix")] }) // the default
+  await scanOnce(off)
+  assert.deepEqual(off.extras, [undefined])
+  const one = fake({ review: [cmd(1, "@dobby fix", { root: 10, pr: 7 })], settings: { fixThreads: true, fixOne: true } })
+  await scanOnce(one)
+  assert.deepEqual(one.extras, [undefined])
+})
 test("fix: capped per PR per day (review.fixesPerDay); help warns about the default handle", async () => {
   const f = fake({ issue: [cmd(1, "@dobby fix"), cmd(2, "@dobby fix")] })
   await scanOnce(f)

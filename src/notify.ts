@@ -7,7 +7,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFi
 import { dirname } from "node:path"
 import { DATA } from "./db.ts"
 import { RULES as SECRET_RULES } from "./scan.ts"
-import { configDir, quietAt } from "./config.ts"
+import { config, configDir, quietAt } from "./config.ts"
 import { outboundPrivate } from "./privacy.ts"
 import type { Event } from "./chat/common.ts"
 
@@ -93,7 +93,7 @@ export function outbound(cmd: string, args: string[], cwd?: string): string[] {
 export const silentAt = (hour: number) => quietAt(hour)
 
 /** Tap buttons under a message; each sends its data back as if typed ("approve 214"). With url it is a link button instead (data unused). */
-export type Buttons = { text: string; data: string; url?: string }[]
+export type Buttons = { text: string; data: string; url?: string; row?: number }[] // row: buttons with the same row number share a Discord row (default 0; a row holds 5)
 
 /** Cut at a word boundary with an ellipsis, never mid-word. */
 export function clip(s: string, max: number) {
@@ -101,26 +101,34 @@ export function clip(s: string, max: number) {
   return t.length <= max ? t : `${t.slice(0, t.lastIndexOf(" ", max - 1) > max / 2 ? t.lastIndexOf(" ", max - 1) : max - 1)}…`
 }
 
-/** A ticket title for a phone: the part before the first ":" or "(", without file paths. */
+/** The first line of command output that names an error, clipped; Node warnings and passing test lines ("(pass) ...", "✔ ...") are dropped first. No such line: the last non-empty line; "" only for empty output. */
+export function errorLine(out: string, max = 200): string {
+  const lines = out.split("\n").filter((x) => x.trim() && !/^\(node:\d+\)|Warning:|^\(Use `node|^\(pass\)|^✔/.test(x.trim()))
+  const l = lines.find((x) => /error|ERR!|EPERM|ENOSPC|ENOENT|failed/i.test(x)) ?? lines.at(-1)
+  return l ? clip(l, max) : ""
+}
+
+/** A ticket title for a phone: the whole title (never cut at a colon), without file paths, cut at a word near 80 characters. */
 export function shortTitle(title: string) {
-  const head = title.split(/:\s|\s\(/)[0]
+  const head = title.replace(/\s*\([^()]*(?:\/|\b[\w-]+\.(?:tsx?|jsx?|json|md|css|sql|py)\b)[^()]*\)/g, "") // a bracket that only lists files
   // drop paths ("apps/web/x.tsx") but keep a PR number ("acme/shop#32" -> "#32")
   const P = "(?:in|on|of|at|to|for|from|into|with|by)"
   let t = head.replace(/[\w.@-]*\/[\w./@-]*?(#\d+)?(?::\d+)?(?=[\s,;)]|\.(?:\s|$)|$)/g, (_m, n) => n ?? "§").replace(/\b[\w-]+\.(?:tsx?|jsx?|json|md|css|sql|py):\d+/g, "§")
   // a stripped path must not leave "update in" or "in , and": drop a preposition that pointed at it, and the list words around it
   const had = t.includes("§")
-  t = t.replace(new RegExp(`\\s+${P}\\s+§(?:\\s*[,;]\\s*§|\\s+(?:and|or)\\s+§)*`, "gi"), "").replace(/§(?:\s*[,;]\s*|\s+(?:and|or)\s+)?/g, "").replace(/\s+([,;)])/g, "$1").replace(/\s{2,}/g, " ").trim()
+  t = t.replace(new RegExp(`\\s+${P}\\s+§(?:\\s*[,;]\\s*§|\\s+(?:and|or)\\s+§)*`, "gi"), "").replace(/§(?:\s*[,;]\s*|\s+(?:and|or)\s+)?/g, "").replace(/\s*\(\s*\)/g, "").replace(/\s+([,;)])/g, "$1").replace(/\s{2,}/g, " ").trim()
   const tidy = had ? t.replace(new RegExp(`\\s+(?:${P.slice(3, -1)}|and|or|the|a|an)$`, "i"), "").replace(/[\s,;]+$/, "") : t
-  return clip(tidy, 80) // a path-only title comes back empty on purpose: titleOf falls back to "Ticket #N"
+  return clip(tidy, 80) // a path-only title comes back empty on purpose: titleOf and chatTitle fall back to plain words
 }
 
 // What each button does, in plain words (the 3rd line of every #needs-you card; also the fallback when Haiku fails).
 const MEANING: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^approve\b/i, () => "merges it"], [/^decline\b/i, () => "drops it"], [/^cancel\b/i, () => "stops the build and closes its PR"], [/^send\b/i, () => "sends exactly this draft (or runs exactly this action)"], [/^discard\b/i, () => "throws the draft away"],
   [/^keepgoing (\d+)/i, (m) => `builders keep going up to ${m[1]}% of this 5-hour window`], [/^deploynow \S+ migrate/i, () => "runs the migration on production, then deploys"],
-  [/^deploynow\b/i, () => "tries the deploy again"], [/^reviewfix\b/i, () => "an Engineer fixes the findings on that PR (nothing merges)"],
-  [/^reviewaccept\b/i, () => "marks the review passed anyway"], [/^scoutmerge\b/i, () => "merges this Scout change (agents' prompts or rules)"], [/^scoutreject\b/i, () => "closes this Scout change"], [/^queue\b/i, () => "queues it for an Engineer"],
+  [/^deploynow\b/i, () => "tries the deploy again"], [/^watchrevert\b/i, () => "merges the revert PR, then the normal deploy puts the old version back"], [/^watchkeep\b/i, () => "keeps the new version live and drops the buttons"], [/^confirm (\S+)/i, (m) => `${m[1]}'s goal and rules are confirmed, so its tickets can be built`], [/^reviewfix\b/i, () => "an Engineer fixes the findings on that PR (nothing merges)"],
+  [/^reviewfixone\b/i, () => "an Engineer fixes just that comment on the PR (nothing merges)"], [/^reviewaccept\b/i, () => "marks the review passed anyway"], [/^gateallow\b/i, () => "lets this PR past that gate once; the review runs again"], [/^gatekeep\b/i, () => "keeps it blocked; fix rounds stay stopped until a new push"], [/^(?:scout|coach)merge\b/i, () => "merges this Coach change (agents' prompts or rules)"], [/^(?:scout|coach)reject\b/i, () => "closes this Coach change"], [/^queue\b/i, () => "queues it for an Engineer"],
   [/^stuckretry\b/i, () => "throws away the branch and builds it again from the start"], [/^stuckdecline\b/i, () => "drops the ticket and closes its PR"],
+  [/^budgetmore\b/i, () => "raises this ticket's cap once and resumes from the saved branch"], [/^splitrest\b/i, () => "splits what is left into smaller tickets"], [/^takeover\b/i, () => "pauses it and leaves its branch to you"],
 ]
 export const buttonsText = (buttons: Buttons = []) =>
   buttons.map((b) => `${b.text.replace(/^\W+\s*/, "")} = ${b.url ? "opens the page" : (MEANING.map(([re, f]) => b.data.match(re) && f(b.data.match(re)!)).find(Boolean) ?? b.data)}`).join(" · ")
@@ -159,15 +167,74 @@ export const asIs = async (text: string) => text
 /** One outbox.log line, redacted whole (error text included). */
 const outbox = (line: string) => appendFileSync(`${DATA}/outbox.log`, `${new Date().toISOString()} ${redact(line)}\n`)
 
+// Smarter notifications (config notify.digest, default off): each message is urgent (sent at once) or digest (held, sent with the others every notify.everyHours).
+const DIGEST_KINDS = new Set(["ticket", "lead", "program", "shipped", "idea", "team"]) // progress chatter; every other kind needs the owner or is a report
+/** The rule score: urgent when the owner can tap or must decide (buttons, #needs-you, approvals, stuck, health, reviews, the brief) or a ticket failed; progress updates are digest. */
+export const urgentByRule = (to?: Event, buttons?: Buttons) => !!buttons?.length || !to || !DIGEST_KINDS.has(to.kind) || (to.kind === "ticket" && to.step === "failed")
+
+/** Urgent or digest for one message. Jev (only when the jev tool is on and the project allows it) may promote a rule-digest message to urgent; no Jev answer = the rule. */
+export async function urgent(text: string, to?: Event, buttons?: Buttons, fetcher: typeof fetch = fetch): Promise<boolean> {
+  const rule = urgentByRule(to, buttons)
+  if (rule) return true // already urgent: nothing to ask
+  const project = to && "project" in to ? to.project : ""
+  if (project && (await import("./lib.ts")).loadProjects()[project]?.jev === false) return rule
+  const { enabled } = await import("./tools.ts")
+  const { ask, jevKey } = await import("./jev.ts")
+  if (!enabled("jev") || !jevKey()) return rule
+  const a = await ask(`Message to the owner: ${text.slice(0, 400)}`, { urgency: { type: "choice", question: "Does the owner need to see this message now? urgent = something failed, is stuck or needs a decision or action. digest = routine progress that can wait a few hours.", options: ["urgent", "digest"], fallback: "digest" } }, fetcher)
+  return a.urgency.fromJev ? a.urgency.value === "urgent" : rule
+}
+
+const DIGEST_KEY = "notify:digest:"
+/** Hold one message for the next digest. One kv row each, so two Dobby processes never overwrite each other. */
+export const holdForDigest = (db: import("./db.ts").DB, text: string, to?: Event, now = Date.now()) =>
+  db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(`${DIGEST_KEY}${String(now).padStart(15, "0")}:${randomBytes(3).toString("hex")}`, JSON.stringify({ project: to && "project" in to ? to.project : "", line: clip(text.split("\n")[0], 160) }))
+
+/** The digest message: one line per held update (at most 30). */
+export function digestText(items: { project: string; line: string }[]) {
+  const shown = items.slice(0, 30).map((i) => `• ${i.project ? `${i.project}: ` : ""}${i.line}`)
+  return `🗞 ${items.length} update${items.length > 1 ? "s" : ""} since the last digest\n${shown.join("\n")}${items.length > 30 ? `\n…and ${items.length - 30} more` : ""}`
+}
+
+/** Tick: send the held messages as one when the oldest has waited notify.everyHours (default 4), or at once when notify.digest was turned off. Returns how many went out. Held ones are removed even when the post fails: notify() then wrote it to outbox.log. */
+export async function flushDigest(db: import("./db.ts").DB, o: { now?: number; send?: (text: string) => Promise<unknown>; on?: boolean; hours?: number } = {}): Promise<number> {
+  const rows = db.prepare("SELECT k, v FROM kv WHERE k LIKE 'notify:digest:%' ORDER BY k").all() as { k: string; v: string }[]
+  if (!rows.length) return 0
+  const c = config().notify
+  const on = o.on ?? c?.digest === true, hours = o.hours ?? c?.everyHours ?? 4
+  if (on && Number(rows[0].k.slice(DIGEST_KEY.length).split(":")[0]) + hours * 3600_000 > (o.now ?? Date.now())) return 0
+  const del = db.prepare("DELETE FROM kv WHERE k=?")
+  for (const r of rows) del.run(r.k)
+  await (o.send ?? ((t) => notify(t, fetch, undefined, { kind: "brief" })))(digestText(rows.map((r) => JSON.parse(r.v))))
+  return rows.length
+}
+
+const POST_KEY = "notify:retry:"
+type Held = { text: string; buttons?: Buttons; to?: Event; tries: number; head: string; key: string } // head and key: of the original text, not the carded one
+const holdPost = (db: import("./db.ts").DB, h: Held) =>
+  db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(`${POST_KEY}${String(Date.now()).padStart(15, "0")}:${randomBytes(3).toString("hex")}`, JSON.stringify(h))
+
+/** Each tick: send the posts that failed on a timeout or blip again, oldest first (discord.postRetries tries each). A post that fails again is held again with its tries counted, and the loop stops there: Discord is still down, the rest wait for the next tick. Returns how many went through. */
+export async function retryPosts(db: import("./db.ts").DB, fetcher: typeof fetch = fetch): Promise<number> {
+  let sent = 0
+  for (const { k, v } of db.prepare("SELECT k, v FROM kv WHERE k LIKE 'notify:retry:%' ORDER BY k").all() as { k: string; v: string }[]) {
+    const h = JSON.parse(v) as Held
+    db.prepare("DELETE FROM kv WHERE k=?").run(k)
+    if (!(await notify(h.text, fetcher, h.buttons, h.to, asIs, h))) break // asIs: the #needs-you summary is already in the text
+    sent++
+  }
+  return sent
+}
+
 /** To the owner on Discord (`to` picks channel and voice; default #needs-you); outbox.log when Discord is not set up. #needs-you cards get their 3-line summary first. */
-export async function notify(text: string, fetcher: typeof fetch = fetch, buttons?: Buttons, to?: Event, card: (text: string, buttons?: Buttons) => Promise<string> = needsYou): Promise<boolean> {
+export async function notify(text: string, fetcher: typeof fetch = fetch, buttons?: Buttons, to?: Event, card: (text: string, buttons?: Buttons) => Promise<string> = needsYou, again?: Pick<Held, "tries" | "head" | "key">): Promise<boolean> {
   const { chatOn: discordOn, route, platform } = await import("./chat/platform.ts")
   const { post, postBrief, prCard } = await platform()
   text = redact(text)
   // a #needs-you card that names a PR is that PR's one card, keyed by the PR and its state (the first line, before the summary)
   const pr = route(to ?? { kind: "approval" }).channel === "needs-you" ? text.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/) : null
-  const key = (to as { key?: string } | undefined)?.key ?? (pr ? `pr:${pr[1]}#${pr[2]}` : "")
-  const head = text.split("\n")[0]
+  const key = again?.key ?? (to as { key?: string } | undefined)?.key ?? (pr ? `pr:${pr[1]}#${pr[2]}` : "")
+  const head = again?.head ?? text.split("\n")[0]
   if (route(to ?? { kind: "approval" }).channel === "needs-you") text = await card(text, buttons)
   const db = discordOn()
   // notify paused: everything except #needs-you waits in the outbox (never dropped); #needs-you always goes out
@@ -175,6 +242,10 @@ export async function notify(text: string, fetcher: typeof fetch = fetch, button
   if (held) {
     outbox(`[notify paused] ${text}`)
     return false
+  }
+  if (db && config().notify?.digest && !(await urgent(text, to, buttons, fetcher))) {
+    holdForDigest(db, text, to)
+    return true // held, not lost: flushDigest sends it
   }
   if (db) {
     try {
@@ -184,12 +255,23 @@ export async function notify(text: string, fetcher: typeof fetch = fetch, button
       return true
     } catch (e) {
       outbox(`[${(e as Error).message}] ${text}`)
+      // a timeout can mean Discord got the post but answered late: the brief resends outbox.log, so it may show twice, or (if the brief is dropped) never
+      if ((e as Error).name === "TimeoutError") console.error(redact(`Discord did not answer in time; this post may or may not have arrived: "${clip(head, 120)}". It is in ${DATA}/outbox.log and the next brief resends it.`))
+      // a connect failure or 5xx (nothing was made) is kept and sent again by retryPosts; the last failure is said plainly
+      // not a 4xx (our mistake), not when part of it already reached Discord (an earlier part, or only the thread missing), and not a timeout:
+      // Discord may have made the message and just answered late, so sending it all again would double it and ping again (outbox.log has it)
+      if (!/ 4\d\d$/.test((e as Error).message) && !(e as { reached?: boolean }).reached && (e as Error).name !== "TimeoutError") {
+        const max = config().discord.postRetries ?? 3
+        const tries = again?.tries ?? 0
+        if (tries < max) holdPost(db, { text, buttons, to, tries: tries + 1, head, key })
+        else if (max > 0) console.log(`Dobby could not post to Discord after ${max} retries (${(e as Error).message}). The message is in ${DATA}/outbox.log: ${clip(text.split("\n")[0], 120)}`)
+      }
       return false
     }
   }
   outbox(`[discord not set up] ${text}`)
   // terminal-only: the tick child of `dobby start` shares the terminal, so what needs the owner shows there too (a job's log otherwise)
-  if (route(to ?? { kind: "approval" }).channel === "needs-you") console.log(`\n── needs you ──\n${text}\n(dobby approve <id> | dobby decline <id>; dobby status lists them)\n`)
+  if (route(to ?? { kind: "approval" }).channel === "needs-you") console.log(`\n── needs you ──\n${text}\nTo act: dobby approve <id> or dobby decline <id>. Run dobby status to see the ids.\n`)
   return false
 }
 
@@ -222,9 +304,13 @@ export function takeOutbox(file = `${DATA}/outbox.log`) {
   return raw.split(/\n(?=\d{4}-\d\d-\d\dT[\d:.]+Z \[)/).map((e) => e.trim().match(/^(\S+) \[([^\]]*)\] ([\s\S]*)$/)).filter((m): m is RegExpMatchArray => m !== null && !m[3].startsWith("Test: ")).map((m) => ({ at: m[1], why: m[2], text: m[3] }))
 }
 
+/** Put entries from takeOutbox() back (same time and reason), for a later run. */
+export const keepOutbox = (entries: { at: string; why: string; text: string }[], file = `${DATA}/outbox.log`) =>
+  entries.length && appendFileSync(file, entries.map((m) => `${m.at} [${m.why}] ${m.text}\n`).join(""))
+
 /** "What got merged today", once a day at the first tick after 19:00, to #daily-update: counts per app and the 3 biggest changes, one line each. Pure part tested. */
 export function digest(rows: { id: number; project: string; title: string; note: string | null }[], plain: (id: number) => string | undefined, fixes = 0) {
-  const rework = fixes ? `\n🔁 ${fixes} review fix${fixes > 1 ? "es" : ""} pushed onto open PRs (rework, not counted as shipped).` : ""
+  const rework = fixes ? `\n🔁 ${fixes} review fix${fixes > 1 ? "es" : ""} added to PRs that are still open. They are not counted as shipped.` : ""
   if (!rows.length) return `🌙 Today: nothing merged.${rework}`
   const per = new Map<string, number>()
   for (const r of rows) per.set(r.project, (per.get(r.project) ?? 0) + 1)

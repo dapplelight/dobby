@@ -57,7 +57,7 @@ export const mrkdwn = (s: string) =>
     .replace(/^#{1,3} (.*)$/gm, "*$1*").replace(/\*\*(.+?)\*\*/g, "*$1*").replace(/^-# (.*)$/gm, "_$1_")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, "<$2|$1>")
 
-const btnStyle = (data: string) => (/^(stuck)?(decline|discard|dropidea)/.test(data) ? { style: "danger" } : /^(approve|send|reviewaccept|buildidea)/.test(data) ? { style: "primary" } : {})
+const btnStyle = (data: string) => (/^(stuck)?(decline|discard|dropidea)/.test(data) ? { style: "danger" } : /^(approve|send|reviewaccept|gateallow|buildidea)/.test(data) ? { style: "primary" } : {})
 const label = (text: string) => ({ type: "plain_text", text: text.slice(0, 75), emoji: true })
 /** Block Kit buttons: a url button opens the page and sends nothing back; the others carry Dobby's button data as their value. */
 export const actions = (buttons?: Buttons) => buttons?.length
@@ -396,7 +396,7 @@ export async function listen(db: DB, handle: (o: Owned) => Promise<void>) {
 
 export const slack: Platform = {
   name: "slack", prefix: "slack",
-  post, postBrief, edit, upsert, prCard, team, ticketStatus, teamStatus, postIdea, openBrainThread, brainSay, answerTap,
+  post, postBrief, edit, upsert, prCard, team, ticketStatus, teamStatus, postIdea, openBrainThread, brainSay, answerTap, dm,
   setup, inviteUrl, intentHint, api: (tok, _method, path, body, fetcher) => api(tok, path, body as Record<string, unknown>, fetcher),
   channels: CHANNELS, listen,
 }

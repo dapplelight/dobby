@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { test } from "node:test"
-import { basics } from "../src/checks.ts"
+import { basics, sameZone } from "../src/checks.ts"
 import { intentHint } from "../src/discord.ts"
 import { readSecrets, setSecret } from "../src/notify.ts"
 import { discordHint, machineId, networkFs, readPrivate, repoMarkers } from "../src/setup-edge.ts"
@@ -63,7 +63,9 @@ test("disk row: not required, fails under 15 GB; doctor rows for version, time z
   const rows = await basics({ exists: () => true, ...o, freeGb: 90, jobs: true, uid: 1, read: () => "", version: "9.9.9", zone: "Asia/Kolkata", dataDir: "/Volumes/nas/dobby", mounts: "nas:/share on /Volumes/nas (nfs, nodev)\n/dev/disk3s1 on / (apfs, local)" })
   const by = Object.fromEntries(rows.map((r) => [r.name, r]))
   assert.equal(by["Dobby"].detail, "9.9.9")
-  assert.equal(by["time zone"].ok, Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Kolkata")
+  assert.equal(by["time zone"].ok, sameZone(Intl.DateTimeFormat().resolvedOptions().timeZone, "Asia/Kolkata"))
+  assert.equal(sameZone("Asia/Kolkata", "Asia/Calcutta"), true, "an alias is the same zone, not a warning")
+  assert.equal(sameZone("Asia/Kolkata", "Europe/London"), false)
   assert.match(by["data folder"].detail, /network drive \(nfs\)/)
   assert.match(by["data folder"].fix!, /DOBBY_DIR/)
 })

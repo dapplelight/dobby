@@ -1,12 +1,13 @@
 // Usage tracking (owner, 17 Oct): exact tokens per API call from every Claude Code session file, the plan's 5-hour and
 // weekly % every couple of minutes, and Dobby's own API-credit calls. Each +1 tick of a limit gets the API-$ spent
 // since the previous tick, so "$ per 1%" is measured, not guessed. Read-only on ~/.claude; writes only Dobby's DB.
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs"
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { homedir } from "node:os"
-import { config, expand, quietAt, zoned } from "./config.ts"
+import { join } from "node:path"
+import { config, expand, planSinceMs, quietAt, zoned } from "./config.ts"
 import type { DB } from "./db.ts"
-import { apiKeyMode, resolveUsageCli, spendAllows, windowIdle, type Usage } from "./lib.ts"
+import { apiKeyMode, fixed, resolveUsageCli, spendAllows, windowIdle, type Usage } from "./lib.ts"
 
 const PROJECTS = `${homedir()}/.claude/projects`
 
@@ -17,6 +18,7 @@ export function ensure(db: DB) {
     CREATE INDEX IF NOT EXISTS usage_calls_at ON usage_calls(at);
     CREATE TABLE IF NOT EXISTS usage_files (path TEXT PRIMARY KEY, offset INTEGER);
     CREATE TABLE IF NOT EXISTS usage_ticks (at INTEGER PRIMARY KEY, five INTEGER, week INTEGER, five_reset INTEGER, week_reset INTEGER);
+    CREATE TABLE IF NOT EXISTS usage_reads (at INTEGER PRIMARY KEY, source TEXT NOT NULL, five INTEGER, week INTEGER, five_reset INTEGER, week_reset INTEGER, model TEXT, model_pct INTEGER, model_reset INTEGER);
     CREATE TABLE IF NOT EXISTS usage_steps (at INTEGER NOT NULL, win TEXT NOT NULL, pct INTEGER NOT NULL, usd REAL NOT NULL, tokens INTEGER NOT NULL, usd_per_pct REAL NOT NULL, PRIMARY KEY (at, win));
     CREATE TABLE IF NOT EXISTS usage_readings (at INTEGER PRIMARY KEY, since INTEGER NOT NULL, five INTEGER, week INTEGER, last_row INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS usage_log (at INTEGER NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, tokens INTEGER NOT NULL, usd REAL NOT NULL, PRIMARY KEY (at, model, kind));
@@ -37,7 +39,7 @@ export function price(model: string, promptTokens: number): Price {
   return { in: 0, out: 0, read: 0 } // "<synthetic>" and unknowns: not billed
 }
 
-export type Call = { id: string; at: number; session: string; source: string; project: string; model: string; input: number; write5m: number; write1h: number; read: number; output: number; thinking: number; web: number; usd: number }
+export type Call = { id: string; at: number; session: string; source: string; project: string; model: string; input: number; write5m: number; write1h: number; read: number; output: number; thinking: number; web: number; usd: number; tools?: number; context?: number }
 
 /** One transcript line to a priced call, or null. source: "you" (interactive) or "automated" (claude -p: Dobby, background jobs). */
 export function toCall(line: string, project: string): Call | null {
@@ -54,6 +56,7 @@ export function toCall(line: string, project: string): Call | null {
   return {
     id: e.message.id, at: Date.parse(e.timestamp ?? "") || Date.now(), session: e.sessionId ?? "", source: e.entrypoint === "cli" ? "you" : "automated", project,
     model: e.message.model ?? "", input, write5m: w5, write1h: w1, read, output, thinking: u.output_tokens_details?.thinking_tokens ?? 0, web, usd,
+    tools: Array.isArray(e.message.content) ? e.message.content.filter((c: any) => c?.type === "tool_use").length : 0, context: input + read + w5 + w1,
   }
 }
 
@@ -123,10 +126,10 @@ export function poll(db: DB, read = readLimits): { five: number; week: number } 
         const spent = db.prepare("SELECT COALESCE(SUM(usd),0) usd, COALESCE(SUM(input+write5m+write1h+read+output),0) tokens FROM usage_calls WHERE at>=? AND at<?")
         const put = db.prepare("INSERT OR REPLACE INTO usage_steps VALUES (?,?,?,?,?,?)")
         for (const [win, d, now] of [["five", r.five - last.five, r.fiveReset], ["week", r.week - last.week, r.weekReset]] as const) {
-          if (d <= 0 || d > 3 || now !== last[`${win}_reset` as const]) continue
+          if (d <= 0 || d > 3 || !sameReset(now, last[`${win}_reset` as const])) continue
           // this window's previous change: the first tick of the run that holds `last`'s value, after a differing tick of the same reset
-          const prev = db.prepare(`SELECT at, ${win}_reset r FROM usage_ticks WHERE NOT (${win}=? AND ${win}_reset=?) ORDER BY at DESC LIMIT 1`).get(last[win], now) as { at: number; r: number } | undefined
-          if (!prev || prev.r !== now) continue
+          const prev = db.prepare(`SELECT at, ${win}_reset r FROM usage_ticks WHERE NOT (${win}=? AND ABS(${win}_reset-?)<60000) ORDER BY at DESC LIMIT 1`).get(last[win], now) as { at: number; r: number } | undefined
+          if (!prev || !sameReset(prev.r, now)) continue
           const from = (db.prepare("SELECT MIN(at) a FROM usage_ticks WHERE at>?").get(prev.at) as { a: number }).a
           const s = spent.get(from, r.at) as { usd: number; tokens: number }
           put.run(r.at, win, d, s.usd, s.tokens, s.usd / d)
@@ -137,6 +140,77 @@ export function poll(db: DB, read = readLimits): { five: number; week: number } 
   }
   return r
 }
+
+// ---- the account's own reading (#1779) ----------------------------------------------------------------------------
+// usageSource "account" (default): api.anthropic.com/api/oauth/usage with Claude Code's stored login. Every row in usage_reads is a real
+// reading (source says which reader); a failed read stores nothing, so there is never an estimate in the table.
+export type Reading = { at: number; five: number; week: number; fiveReset: number; weekReset: number; model?: { name: string; pct: number; reset: number } }
+const USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+const FALLBACK_AFTER = 3 // failed account reads in a row before the plugin reader takes over
+
+/** Claude Code's stored login token: its credentials file (CLAUDE_CONFIG_DIR aware), else on macOS the keychain. Never logged, printed or stored. */
+export function accountToken(file = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), ".credentials.json"), platform = process.platform, keychain = () => spawnSync("security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"], { encoding: "utf8", timeout: 3000 }).stdout, now = Date.now()): string | null {
+  const pick = (text: string) => { try { const o = JSON.parse(text)?.claudeAiOauth; return typeof o?.accessToken === "string" && o.accessToken && !(typeof o.expiresAt === "number" && o.expiresAt <= now) ? (o.accessToken as string) : null } catch { return null } }
+  let t: string | null = null
+  try { t = existsSync(file) ? pick(readFileSync(file, "utf8")) : null } catch {}
+  return t ?? (platform === "darwin" && !process.env.CLAUDE_CONFIG_DIR ? pick(keychain() ?? "") : null)
+}
+
+/** The endpoint's JSON to a Reading, or null when its shape is not what we know (never a partial guess). five_hour null = no 5-hour window (Ultra). Per-model: seven_day_<model>, Fable first. */
+export function parseAccount(j: any, now = Date.now()): Reading | null {
+  // a window that has not started (0% used) comes with resets_at null: valid, its reset is a full window from now
+  const win = (x: any, len = 7 * 86400_000) => {
+    if (typeof x?.utilization !== "number" || !Number.isFinite(x.utilization)) return null
+    const reset = x.resets_at == null ? now + len : Date.parse(x.resets_at)
+    return reset ? { pct: Math.round(x.utilization), reset } : null
+  }
+  const week = win(j?.seven_day), five = win(j?.five_hour, 5 * 3600_000)
+  if (!week || (j.five_hour != null && !five)) return null
+  const scoped = Object.entries(j).filter(([k]) => /^seven_day_\w+$/.test(k)).map(([k, v]) => [k.slice("seven_day_".length), win(v)] as const).filter((x): x is readonly [string, NonNullable<ReturnType<typeof win>>] => !!x[1])
+  const m = scoped.find(([n]) => n === "fable") ?? scoped[0]
+  return { at: now, five: five?.pct ?? 0, week: week.pct, fiveReset: five?.reset ?? 0, weekReset: week.reset, ...(m ? { model: { name: m[0], pct: m[1].pct, reset: m[1].reset } } : {}) }
+}
+
+export async function readAccount(f: typeof fetch = fetch, token = accountToken(), now = Date.now()): Promise<Reading | null> {
+  if (!token) return null
+  try {
+    const r = await f(USAGE_URL, { headers: { Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", Accept: "application/json", "User-Agent": "dobby" }, signal: AbortSignal.timeout(10_000) })
+    return r.ok ? parseAccount(await r.json(), now) : null
+  } catch { return null } // nothing from the error is kept: it must never carry the login
+}
+
+/**
+ * One reading, by usageSource, stored in usage_ticks (poll) and usage_reads. Account: a failed read stores nothing; after 3 in a row the plugin
+ * reader is used (one chat line), and the account is tried first again every time, so it takes over again as soon as it answers (one chat line).
+ */
+export async function pollLive(db: DB, o: { source?: "account" | "plugin"; account?: () => Promise<Reading | null>; plugin?: () => Reading | null; tell?: typeof fixed; now?: number } = {}): Promise<Reading | null> {
+  ensure(db)
+  const kv = (k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
+  const set = (k: string, v: string) => void db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
+  const tell = o.tell ?? fixed
+  let r: Reading | null = null, source = "plugin"
+  if ((o.source ?? config().usageSource ?? "account") === "account") {
+    r = await (o.account ?? (() => readAccount(undefined, undefined, o.now)))()
+    if (r) {
+      source = "account"
+      db.prepare("DELETE FROM kv WHERE k='usage:account-fails'").run()
+      if (kv("usage:fallback")) { db.prepare("DELETE FROM kv WHERE k='usage:fallback'").run(); tell(db, "Plan usage is read from your Claude account again.") }
+    } else {
+      const fails = Number(kv("usage:account-fails") ?? 0) + 1
+      set("usage:account-fails", String(fails))
+      if (fails < FALLBACK_AFTER) return null
+      if (!kv("usage:fallback")) { set("usage:fallback", "1"); tell(db, "Dobby could not read plan usage from your Claude account 3 times in a row, so it is using the Claude Code plugin's reading for now.") }
+    }
+  }
+  r ??= (o.plugin ?? (() => readLimits()))()
+  if (!r) return null
+  poll(db, () => r)
+  db.prepare("INSERT OR REPLACE INTO usage_reads VALUES (?,?,?,?,?,?,?,?,?)").run(r.at, source, r.five, r.week, r.fiveReset, r.weekReset, r.model?.name ?? null, r.model?.pct ?? null, r.model?.reset ?? null)
+  return r
+}
+
+/** Two readings of the same window: Claude reports a window's reset time a few hundred ms apart from one reading to the next, so an exact match never held and no step was ever stored. */
+export const sameReset = (a: number, b: number) => Math.abs(a - b) < 60_000
 
 const KINDS = ["input", "write5m", "write1h", "read", "output", "web"] as const
 
@@ -190,11 +264,11 @@ const median = (xs: number[]) => (xs.length ? [...xs].sort((a, b) => a - b)[Math
 
 /** $ per 1% from consecutive ticks: each +1 step is exactly 1% (no whole-number noise), ignoring steps across a reset. */
 export function perPercent(db: DB, key: "five" | "week", days = 7) {
-  const t = db.prepare(`SELECT at, ${key} v, ${key}_reset r FROM usage_ticks WHERE at>=? ORDER BY at`).all(Date.now() - days * 86400_000) as { at: number; v: number; r: number }[]
+  const t = db.prepare(`SELECT at, ${key} v, ${key}_reset r FROM usage_ticks WHERE at>=? ORDER BY at`).all(Math.max(Date.now() - days * 86400_000, planSinceMs())) as { at: number; v: number; r: number }[]
   const xs: number[] = []
   for (let i = 1; i < t.length; i++) {
     const d = t[i].v - t[i - 1].v
-    if (d > 0 && d <= 3 && t[i].r === t[i - 1].r) xs.push(sum(db, t[i - 1].at, t[i].at).usd / d)
+    if (d > 0 && d <= 3 && sameReset(t[i].r, t[i - 1].r)) xs.push(sum(db, t[i - 1].at, t[i].at).usd / d)
   }
   return { median: median(xs), samples: xs.length }
 }
@@ -208,6 +282,34 @@ function nightSplit(db: DB, from: number, to = Date.now()) {
   let day = 0, night = 0
   for (const c of rows) quietAt(istHour(c.at), config().quietHours) ? (night += c.usd) : (day += c.usd)
   return { day, night }
+}
+
+/** Each role's biggest waste since `from` (ISO time), most expensive first: failed runs, or successful runs whose biggest prompt passed contextWasteTokens (config usageAlerts, default 200k). Plan $ (runs.cost_usd). */
+export function wasteByRole(db: DB, from: string) {
+  const big = config().usageAlerts?.contextWasteTokens ?? 200_000
+  const rows = db.prepare(`SELECT kind, COALESCE(SUM(CASE WHEN ok=0 THEN cost_usd END),0) failed, COALESCE(SUM(ok=0),0) nf,
+      COALESCE(SUM(CASE WHEN ok=1 AND peak_context>? THEN cost_usd END),0) huge, COALESCE(SUM(ok=1 AND peak_context>?),0) nh FROM runs WHERE at>=? GROUP BY kind`).all(big, big, from) as { kind: string; failed: number; nf: number; huge: number; nh: number }[]
+  return rows.map((r) => (r.failed >= r.huge ? { kind: r.kind, what: "failed runs", usd: r.failed, runs: r.nf } : { kind: r.kind, what: `successful runs over ${Math.round(big / 1000)}k context`, usd: r.huge, runs: r.nh }))
+    .filter((w) => w.usd > 0).sort((a, b) => b.usd - a.usd)
+}
+
+/** Tickets whose size model was auto and built in the window, by the model Jev (or the fallback) chose: tickets, cost of a build, fix rounds a ticket (fix tickets pushed onto its branch), and how many moved up. One text line; "" when there were none. */
+export function autoPickLine(db: DB, from: string, usd: (x: number) => string): string {
+  const by = new Map<string, { n: number; builds: number; cost: number; fixes: number }>()
+  let moved = 0
+  for (const r of db.prepare("SELECT CAST(substr(k, 11) AS INTEGER) id, v FROM kv WHERE k LIKE 'modelpick:%'").all() as { id: number; v: string }[]) {
+    const b = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE kind='build' AND ticket=? AND at>=?").get(r.id, from) as { n: number; usd: number }
+    if (!b.n) continue
+    const pick = (() => { try { return JSON.parse(r.v) as { model: string; from?: string } } catch { return undefined } })()
+    if (!pick?.model) continue
+    const fixes = (db.prepare("SELECT COUNT(*) n FROM tickets WHERE onto = (SELECT COALESCE(branch, 'dobby/' || id) FROM tickets WHERE id=?)").get(r.id) as { n: number }).n
+    const m = by.get(pick.model) ?? by.set(pick.model, { n: 0, builds: 0, cost: 0, fixes: 0 }).get(pick.model)!
+    m.n++, m.builds += b.n, m.cost += b.usd, m.fixes += fixes
+    if (pick.from) moved++
+  }
+  if (!by.size) return ""
+  const parts = [...by].sort((a, b) => b[1].n - a[1].n).map(([model, m]) => [`${model} ${m.n} ticket${m.n === 1 ? "" : "s"}`, m.cost > 0 ? `${usd(m.cost / m.builds)} a build` : "", m.fixes > 0 ? `${(m.fixes / m.n).toFixed(1)} fix rounds a ticket` : ""].filter(Boolean).join(", "))
+  return `Auto model picks: ${parts.join(" · ")}${moved ? ` · ${moved} moved up` : ""}`
 }
 
 /** The report: TLDR first. `dobby usage [days]`. */
@@ -238,14 +340,16 @@ export function report(db: DB, days = 1): string {
     ]),
     `Tokens: ${k(tok.i)} fresh in · ${k((tok.w5 ?? 0) + (tok.w1 ?? 0))} cache write (${k(tok.w1)} of it 1-hour) · ${k(tok.r)} cache read (${(100 * hit).toFixed(1)}% hit) · ${k(tok.o)} out (${k(tok.th)} of it thinking)`,
     `By model: ${models.map((m) => `${m.model.replace("claude-", "")} ${usd(m.usd)}`).join(" · ") || "-"}`,
+    ...[autoPickLine(db, new Date(from).toISOString(), usd)].filter(Boolean),
     `API credits (Dobby's own key): ${api.n} calls, ${usd(apiUsd)}`,
+    `Biggest waste per role: ${wasteByRole(db, new Date(from).toISOString()).map((w) => `${w.kind} ${usd(w.usd)} on ${w.what} (${w.runs})`).join(" · ") || "none"}`,
   ].join("\n")
 }
 
 // ---- builders first (owner, 17 Oct): Engineers, Testers and reviews get at least 80% of Dobby's own spend --------------
 // Process roles (planning, design, launch checks, the Trainer, the brief) share at most 20%, and they are throttled first:
 // they stop 10 points of the 5-hour window before the builders do.
-export const PROCESS_KINDS = ["lead", "lead-week", "pm", "area-pm", "design", "launch-check", "scout", "cos"]
+export const PROCESS_KINDS = ["lead", "lead-week", "pm", "area-pm", "design", "launch-check", "coach", "coach-skills", "scout", "cos"]
 const PROCESS_MAX = 0.2, WARM_UP_USD = 2
 
 /** Process roles' share of Dobby's plan spend (runs.cost_usd) over the last `days`. */
@@ -293,7 +397,7 @@ export function touch(db: DB, t: { ticket?: number | null; kind: string; tag: st
 }
 /** The reason tag for an owner action, from its button data / command. */
 export const tagFor = (cmd: string) =>
-  /^deploynow\s+\S+\s+migrate/i.test(cmd) ? "decision" : /^(deploynow|reviewfix|reviewaccept|stuckretry)\b/i.test(cmd) ? "broke" : "decision"
+  /^deploynow\s+\S+\s+migrate/i.test(cmd) ? "decision" : /^(deploynow|watchrevert|reviewfix|reviewaccept|stuckretry)\b/i.test(cmd) ? "broke" : "decision"
 
 /** "N of M shipped with zero owner touches", plus the touches by reason. */
 export function autonomy(db: DB, days = 1, now = Date.now()) {
@@ -335,6 +439,6 @@ export function usageLine(db: DB, u: Usage | null, now = Date.now()) {
   return [
     `📊 Usage: ${limits} · last 24h $${all.usd.toFixed(2)} API-equivalent, ${Math.round((100 * auto.usd) / Math.max(all.usd, 1e-9))}% Dobby · cache hit ${(100 * hit).toFixed(0)}%`,
     `${key ? "" : `API-$ per 1%: 5-hour ${per(f.median)}, weekly ${per(w.median)} · `}cache hit by role (⚠️ under 80%): ${cache} · day (${hh(config().quietHours.end)}-${hh(config().quietHours.start)} ${config().timezoneLabel}) $${day.toFixed(2)}, night (${hh(config().quietHours.start)}-${hh(config().quietHours.end)} ${config().timezoneLabel}) $${night.toFixed(2)}`,
-    ...(!key && u && windowIdle(u) ? [`⚠️ 5-hour window idle: ${u.fiveUsed}% used with under 2.5 hours left. Queue more work or that room is lost at reset.`] : []),
+    ...(!key && u && windowIdle(u) ? [`⚠️ Your 5-hour Claude window is mostly unused: ${u.fiveUsed}% used, under 2.5 hours left. Queue more tickets now or that room is lost at the reset.`] : []),
   ].join("\n")
 }
