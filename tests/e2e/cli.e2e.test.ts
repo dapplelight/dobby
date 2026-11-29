@@ -11,24 +11,32 @@ w.runUntilIdle()
 const second = w.addTicket("Show the total on the home screen", "the total is visible", "M", 70)
 const third = w.addTicket("Round the total to two places", "no more than two decimals", "S", 60)
 test.after(() => w.clean())
-const run = (...a: string[]) => { const r = w.dobby(...a); assert.equal(r.code, 0, `dobby ${a.join(" ")}: ${r.out}`); return r.out }
-const refused = (...a: string[]) => { const r = w.dobby(...a); assert.equal(r.code, 1, `dobby ${a.join(" ")} should be refused: ${r.out}`); return r.out }
+const run = (...a: string[]) => {
+  const r = w.dobby(...a)
+  assert.equal(r.code, 0, `dobby ${a.join(" ")}: ${r.out}`)
+  return r.out
+}
+const refused = (...a: string[]) => {
+  const r = w.dobby(...a)
+  assert.equal(r.code, 1, `dobby ${a.join(" ")} should be refused: ${r.out}`)
+  return r.out
+}
 
 test("what is open and what shipped", () => {
   assert.equal(w.ticket(shipped).status, "shipped")
   assert.match(run("list"), new RegExp(`Ready \\(2\\)\\n {2}Show the total on the home screen {2}tally {2}\\S+ {2}#${second}\\n {2}Round the total to two places {2}tally {2}\\S+ {2}#${third}`))
   assert.doesNotMatch(run("list", "--all"), /shipped|declined/, "--all is every open ticket: shipped and declined stay out (the help says so)")
   assert.equal(run("list", "--all").trim(), `#${second} [ready] tally M p70  Show the total on the home screen\n#${third} [ready] tally S p60  Round the total to two places`)
-  const status = run("status")
+  const status = run("status", "--full")
   assert.match(status, /^Running · 5-hour 10% \(cap \d+%\) · week 10% of 95%/)
   assert.match(status, /✅ Shipped today \(1\)/)
-  assert.match(status, /⏸ Paused: planning by the owner/)
+  assert.match(status, /Paused: planning by the owner/)
   const show = run("show", String(shipped))
   assert.match(show, /^#1 \[shipped\] tally: Add a farewell helper/)
   assert.match(show, /note: https:\/\/github\.com\/acme\/tally\/pull\/1/)
   assert.match(show, /build 1: ok/)
   assert.match(run("scoreboard"), /Last 7 days: 1 PR opened · 0 needed changes · 1 merged/)
-  assert.match(run("cost", String(shipped)), /\*\*Cost of this PR:\*\* <0\.01% of your week[\s\S]*\| Build \|/)
+  assert.match(run("cost", String(shipped)), /\*\*Cost of this PR:\*\* \d+\.\d\d% of your week[\s\S]*\| Build \|/)
   assert.match(run("receipt"), /^Shipped 1 PR on your Claude plan, \$0 extra\n.*receipt\.svg/)
 })
 
@@ -78,11 +86,15 @@ test("taking a ticket over pauses it; resuming hands it back; pause status lists
   assert.match(run("pause", "status"), /ticket #2 by the owner since/)
   assert.match(run("resume", "ticket", String(second)), /Resumed ticket #2\./)
   assert.doesNotMatch(run("pause", "status"), /ticket #2/)
-  assert.match(run("pause", "for", "5x"), /How long\?|Unknown pause target/)
+  {
+    const bad = w.dobby("pause", "for", "5x")
+    assert.equal(bad.code, 1)
+    assert.match(bad.out, /How long\?|Unknown pause target/)
+  } // an invalid target is an error now
 })
 
 test("ideas: a seed is noted and listed", () => {
-  assert.match(run("idea", "tally", "show a yearly summary"), /noted; the Product Manager develops it on its next run/)
+  assert.match(run("idea", "tally", "show a yearly summary"), /Saved\. The Product Manager turns it into a ticket on its next run/)
   assert.match(run("ideas", "tally"), /show a yearly summary/)
   assert.equal(run("ideas", "shopfront").trim(), "")
 })
@@ -92,7 +104,7 @@ test("jobs and docs: a dry run installs nothing; the manual works offline", () =
   assert.match(run("docs"), /^install +Install Dobby/)
   assert.match(run("docs", "pause-and-resume"), /^# Pause and resume/)
   assert.match(run("help", "--all"), /^dobby <command>\n\nGetting started/)
-  assert.match(w.dobby("frobnicate").out, /^Unknown command: frobnicate\. Run dobby help\./)
+  assert.match(w.dobby("frobnicate").out, /^Unknown command: frobnicate\. Run dobby help to see every command\./)
   assert.equal(w.dobby("frobnicate").code, 1)
 })
 
@@ -110,7 +122,9 @@ test("health: without a LaunchAgents folder (Linux) it still reports", () => {
   try {
     const r = bare.dobby("health")
     assert.doesNotMatch(r.out, /ENOENT/, r.out)
-  } finally { bare.clean() }
+  } finally {
+    bare.clean()
+  }
 })
 
 // Real bug the end-to-end run found, fixed: a refused command (wrong ticket state) threw the UserError out of cli.ts, so the owner

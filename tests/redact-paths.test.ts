@@ -9,7 +9,10 @@ process.env.DOBBY_DIR = dir
 process.env.DOBBY_SECRETS = `${dir}/secrets.env`
 writeFileSync(process.env.DOBBY_SECRETS, "")
 // a fake gh that writes the arguments it got to a file, plus the content of any file argument (--body-file f, -F k=@f, --input f) and of stdin
-writeFileSync(`${dir}/gh`, `#!/bin/sh\nprintf '%s\\n' "$@" >> "${dir}/gh-args"\nfor a in "$@"; do for f in "$a" "\${a#*@}" "\${a#*=}"; do [ -f "$f" ] && cat "$f" >> "${dir}/gh-args"; done; done\n[ -t 0 ] || cat >> "${dir}/gh-args"\n`)
+writeFileSync(
+  `${dir}/gh`,
+  `#!/bin/sh\nprintf '%s\\n' "$@" >> "${dir}/gh-args"\nfor a in "$@"; do for f in "$a" "\${a#*@}" "\${a#*=}"; do [ -f "$f" ] && cat "$f" >> "${dir}/gh-args"; done; done\n[ -t 0 ] || cat >> "${dir}/gh-args"\n`,
+)
 chmodSync(`${dir}/gh`, 0o755)
 process.env.PATH = `${dir}:${process.env.PATH}`
 
@@ -70,7 +73,9 @@ test("redact: a secret that lives only in the environment (JEV_API_KEY) is maske
     writeFileSync(process.env.DOBBY_SECRETS!, "")
     await notify(`key ${envFake}`, fetch, undefined, undefined, asIs)
     assert.ok(!readFileSync(`${dir}/outbox.log`, "utf8").includes(envFake))
-  } finally { delete process.env.JEV_API_KEY }
+  } finally {
+    delete process.env.JEV_API_KEY
+  }
 })
 
 test("scan RULES: the new patterns catch the secret and leave ordinary text alone", async () => {
@@ -90,13 +95,54 @@ test("scan RULES: the new patterns catch the secret and leave ordinary text alon
   }
 })
 
+test("notify: a post that times out is logged as maybe-delivered, with its first line and the outbox path", async () => {
+  writeFileSync(process.env.DOBBY_SECRETS!, "DISCORD_BOT_TOKEN=bot\n")
+  const { open } = await import("../src/db.ts")
+  const { setKv } = await import("../src/discord.ts")
+  setKv(open(), "discord:wh:needs-you", "id/token")
+  const { asIs, notify } = await import("../src/notify.ts")
+  const slow = (async () => {
+    throw new DOMException("The operation was aborted due to timeout", "TimeoutError")
+  }) as unknown as typeof fetch
+  const said: string[] = [],
+    err = console.error
+  console.error = (t: string) => said.push(t)
+  try {
+    assert.equal(await notify("Merged · tally #7\nmore", slow, undefined, { kind: "approval" }, asIs), false)
+  } finally {
+    console.error = err
+  }
+  assert.equal(said.length, 1)
+  assert.match(said[0], /may or may not have arrived: "Merged · tally #7"/)
+  assert.ok(said[0].includes(`${dir}/outbox.log`))
+  // any other failure stays quiet on the terminal
+  said.length = 0
+  console.error = (t: string) => said.push(t)
+  try {
+    await notify(
+      "x",
+      (async () => {
+        throw new Error("socket closed")
+      }) as unknown as typeof fetch,
+      undefined,
+      { kind: "approval" },
+      asIs,
+    )
+  } finally {
+    console.error = err
+  }
+  assert.equal(said.length, 0)
+})
+
 test("redact: an error thrown by Discord reaches outbox.log without the secret", async () => {
   writeFileSync(process.env.DOBBY_SECRETS!, "DISCORD_BOT_TOKEN=bot\n")
   const { open } = await import("../src/db.ts")
   const { setKv } = await import("../src/discord.ts")
   setKv(open(), "discord:wh:needs-you", "id/token")
   const { asIs, notify } = await import("../src/notify.ts")
-  const boom = (async () => { throw new Error(`socket closed near ${fake}`) }) as unknown as typeof fetch
+  const boom = (async () => {
+    throw new Error(`socket closed near ${fake}`)
+  }) as unknown as typeof fetch
   assert.equal(await notify("hello", boom, undefined, { kind: "approval" }, asIs), false)
   const out = readFileSync(`${dir}/outbox.log`, "utf8")
   assert.ok(out.includes("socket closed") && !out.includes(fake))

@@ -38,39 +38,49 @@ export default function signetDocs(o: SignetDocsOptions): StarlightPlugin {
         updateConfig({
           customCss: ["@dapplelight/signet-docs/styles/theme.css", o.colors, ...(config.customCss ?? [])],
           components: {
-            Head: c("Head"), Header: c("Header"), PageFrame: c("PageFrame"), Sidebar: c("Sidebar"), PageTitle: c("PageTitle"),
-            Search: c("Search"), Footer: c("Footer"), ThemeProvider: c("ThemeProvider"), MarkdownContent: c("MarkdownContent"),
+            Head: c("Head"),
+            Header: c("Header"),
+            PageFrame: c("PageFrame"),
+            Sidebar: c("Sidebar"),
+            PageTitle: c("PageTitle"),
+            Search: c("Search"),
+            Footer: c("Footer"),
+            ThemeProvider: c("ThemeProvider"),
+            MarkdownContent: c("MarkdownContent"),
             ...config.components,
           },
-          expressiveCode: config.expressiveCode === false ? false : {
-            themes: ["vitesse-dark", "vitesse-light"],
-            styleOverrides: {
-              borderRadius: "0.625rem",
-              borderColor: "var(--border-default)",
-              codeFontFamily: "var(--sl-font-mono)",
-              codeFontSize: "0.875rem",
-              codeLineHeight: "1.65",
-              codeBackground: "var(--bg-surface)",
-              uiFontFamily: "var(--sl-font)",
-              focusBorder: "var(--focus-ring)",
-              frames: {
-                shadowColor: "transparent",
-                editorBackground: "var(--bg-surface)",
-                terminalBackground: "var(--bg-surface)",
-                editorActiveTabBackground: "var(--bg-surface)",
-                editorActiveTabIndicatorTopColor: "var(--primary)",
-                editorTabBarBackground: "var(--bg-elevated)",
-                terminalTitlebarBackground: "var(--bg-elevated)",
-                terminalTitlebarBorderBottomColor: "var(--border-default)",
-                terminalTitlebarDotsOpacity: "0",
-                inlineButtonBorder: "var(--border-default)",
-                inlineButtonForeground: "var(--text-secondary)",
-                tooltipSuccessBackground: "var(--primary)",
-                tooltipSuccessForeground: "var(--primary-fg)",
-              },
-            },
-            ...(typeof config.expressiveCode === "object" ? config.expressiveCode : {}),
-          },
+          expressiveCode:
+            config.expressiveCode === false
+              ? false
+              : {
+                  themes: ["vitesse-dark", "vitesse-light"],
+                  styleOverrides: {
+                    borderRadius: "0.625rem",
+                    borderColor: "var(--border-default)",
+                    codeFontFamily: "var(--sl-font-mono)",
+                    codeFontSize: "0.875rem",
+                    codeLineHeight: "1.65",
+                    codeBackground: "var(--bg-surface)",
+                    uiFontFamily: "var(--sl-font)",
+                    focusBorder: "var(--focus-ring)",
+                    frames: {
+                      shadowColor: "transparent",
+                      editorBackground: "var(--bg-surface)",
+                      terminalBackground: "var(--bg-surface)",
+                      editorActiveTabBackground: "var(--bg-surface)",
+                      editorActiveTabIndicatorTopColor: "var(--primary)",
+                      editorTabBarBackground: "var(--bg-elevated)",
+                      terminalTitlebarBackground: "var(--bg-elevated)",
+                      terminalTitlebarBorderBottomColor: "var(--border-default)",
+                      terminalTitlebarDotsOpacity: "0",
+                      inlineButtonBorder: "var(--border-default)",
+                      inlineButtonForeground: "var(--text-secondary)",
+                      tooltipSuccessBackground: "var(--primary)",
+                      tooltipSuccessForeground: "var(--primary-fg)",
+                    },
+                  },
+                  ...(typeof config.expressiveCode === "object" ? config.expressiveCode : {}),
+                },
         })
         addIntegration({
           name: "@dapplelight/signet-docs",
@@ -79,19 +89,26 @@ export default function signetDocs(o: SignetDocsOptions): StarlightPlugin {
               const abs = (p: string) => fileURLToPath(new URL(p, astro.root))
               const base = o.base ?? "docs"
               const settings = {
-                ...o, base, wordmark: o.wordmark ?? o.title, nav: o.nav ?? [],
+                ...o,
+                base,
+                wordmark: o.wordmark ?? o.title,
+                nav: o.nav ?? [],
                 llms: { index: abs(o.llms.index), full: abs(o.llms.full), content: abs(o.llms.content) },
               }
               update({
                 vite: {
-                  plugins: [{
-                    name: "signet-docs-virtual",
-                    resolveId: (id: string) => (id.startsWith("virtual:signet-docs/") ? `\0${id}` : undefined),
-                    load: (id: string) =>
-                      id === "\0virtual:signet-docs/config" ? `export default ${JSON.stringify(settings)}`
-                      : id === "\0virtual:signet-docs/Mark" ? `export { default } from ${JSON.stringify(abs(o.mark))}`
-                      : undefined,
-                  }],
+                  plugins: [
+                    {
+                      name: "signet-docs-virtual",
+                      resolveId: (id: string) => (id.startsWith("virtual:signet-docs/") ? `\0${id}` : undefined),
+                      load: (id: string) =>
+                        id === "\0virtual:signet-docs/config"
+                          ? `export default ${JSON.stringify(settings)}`
+                          : id === "\0virtual:signet-docs/Mark"
+                            ? `export { default } from ${JSON.stringify(abs(o.mark))}`
+                            : undefined,
+                    },
+                  ],
                 },
               })
               injectRoute({ pattern: `/${base}/[...slug].md`, entrypoint: here("./routes/markdown.ts"), prerender: true })

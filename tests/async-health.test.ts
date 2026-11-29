@@ -1,6 +1,6 @@
 // Non-blocking shell, listener lanes, PR sweep pacing, graph.db/kv pruning, pipeline health checks, log stamps, schema guards. Offline.
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { test } from "node:test"
 import Database from "better-sqlite3"
@@ -11,8 +11,18 @@ process.env.DOBBY_SECRETS = `${dir}/secrets.env`
 
 const { runAsync, shAsync, stampLogs, timeoutMs, TIMEOUTS, addTicket, setTicket } = await import("../src/lib.ts")
 const { open, addColumn, STATUSES, graphSaver, pruneCheckpoints, pruneKv, dailyPrune, logRun, logCheck } = await import("../src/db.ts")
-const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
-const waitDead = async (pid: number) => { for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20)); return !alive(pid) }
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+const waitDead = async (pid: number) => {
+  for (let i = 0; i < 150 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20))
+  return !alive(pid)
+}
 
 test("runAsync: argument arrays, stdout on success, stdout+stderr+why on failure, keep, all", async () => {
   assert.deepEqual(await runAsync("node", ["-e", "process.stdout.write('hi'); process.stderr.write('warn')"]), { ok: true, out: "hi" })
@@ -29,12 +39,15 @@ test("runAsync: argument arrays, stdout on success, stdout+stderr+why on failure
 test("runAsync: a timeout or abort SIGKILLs the whole process group; leftovers die when the command exits", async () => {
   const pidFile = `${dir}/grandchild.pid`
   const t0 = Date.now()
-  const r = await runAsync("zsh", ["-c", `sleep 30 & echo $! > ${pidFile}; wait`], { timeoutMs: 300 })
+  // 1 s, not less: under full-suite load a shorter timeout can kill zsh before it writes the pid file
+  const r = await runAsync("zsh", ["-c", `sleep 30 & echo $! > ${pidFile}; wait`], { timeoutMs: 1000 })
   assert.equal(r.ok, false)
   assert.equal(r.timedOut, true)
-  assert.match(r.out, /timed out after 0 s: stopped/)
+  assert.match(r.out, /timed out after 1 s: stopped/)
   assert.ok(Date.now() - t0 < 5000)
-  assert.ok(await waitDead(Number(readFileSync(pidFile, "utf8"))), "the background sleep in the group is gone too")
+  const gc = Number(readFileSync(pidFile, "utf8"))
+  assert.ok(gc > 0, "zsh wrote the background sleep's pid before the timeout") // 0 would make kill(0, 0) hit our own group
+  assert.ok(await waitDead(gc), "the background sleep in the group is gone too")
   const ac = new AbortController()
   const p = runAsync("sleep", ["30"], { signal: ac.signal })
   setTimeout(() => ac.abort(), 50)
@@ -62,9 +75,15 @@ test("timeouts: defaults 2 min git, 30 min install/verify/deploy; env overrides;
 
 test("waitChecks with an async sleep lets other work run while checks are pending", async () => {
   const { waitChecks } = await import("../src/merge.ts")
-  let n = 0, beats = 0
+  let n = 0,
+    beats = 0
   const iv = setInterval(() => beats++, 5)
-  const r = await waitChecks(async () => ({ ok: true, out: JSON.stringify([{ name: "t", bucket: n++ < 2 ? "pending" : "pass" }]) }), "r/r", 1, () => new Promise((res) => setTimeout(res, 30)))
+  const r = await waitChecks(
+    async () => ({ ok: true, out: JSON.stringify([{ name: "t", bucket: n++ < 2 ? "pending" : "pass" }]) }),
+    "r/r",
+    1,
+    () => new Promise((res) => setTimeout(res, 30)),
+  )
   clearInterval(iv)
   assert.deepEqual(r, { ok: true, out: "required checks passed (1)" })
   assert.ok(beats >= 5)
@@ -99,11 +118,21 @@ test("listener lanes: same ticket/PR/thread waits its turn, other lanes run at o
   assert.equal(laneOf({ kind: "brain", thread: "9", text: "x" }), "brain:9")
   assert.equal(laneOf(b("approve 12"), { DOBBY_LISTEN_SERIAL: "1" }), laneOf({ kind: "ask", text: "x" }, { DOBBY_LISTEN_SERIAL: "1" }))
 
-  const logs: string[] = [], order: string[] = []
+  const logs: string[] = [],
+    order: string[] = []
   const run = lanes((m) => logs.push(m))
-  const slow = (tag: string, ms: number) => async () => { order.push(`${tag}+`); await new Promise((r) => setTimeout(r, ms)); order.push(`${tag}-`) }
-  const a1 = run("a", slow("a1", 60)), a2 = run("a", slow("a2", 1)), bb = run("b", slow("b", 1))
-  const boom = run("c", async () => { throw new Error("boom") }), c2 = run("c", slow("c2", 1))
+  const slow = (tag: string, ms: number) => async () => {
+    order.push(`${tag}+`)
+    await new Promise((r) => setTimeout(r, ms))
+    order.push(`${tag}-`)
+  }
+  const a1 = run("a", slow("a1", 60)),
+    a2 = run("a", slow("a2", 1)),
+    bb = run("b", slow("b", 1))
+  const boom = run("c", async () => {
+      throw new Error("boom")
+    }),
+    c2 = run("c", slow("c2", 1))
   await Promise.all([a1, a2, bb, boom, c2])
   assert.ok(order.indexOf("b-") < order.indexOf("a1-"), "b did not wait for a's slow merge")
   assert.ok(order.indexOf("a1-") < order.indexOf("a2+"), "a2 waited for a1")
@@ -114,21 +143,34 @@ test("listener lanes: same ticket/PR/thread waits its turn, other lanes run at o
 test("closeFinishedPrs: least recently checked first, each at most every 10 min, capped per run", async () => {
   const { closeFinishedPrs } = await import("../src/graphs/program.ts")
   const db = open(":memory:")
-  const ids = Array.from({ length: 8 }, (_, i) => { const { id } = addTicket(db, { project: "tally", title: `t${i}` }); setTicket(db, id, { status: "fixing", note: `https://github.com/a/tally/pull/${100 + i}` }); return id })
+  const ids = Array.from({ length: 8 }, (_, i) => {
+    const { id } = addTicket(db, { project: "tally", title: `t${i}` })
+    setTicket(db, id, { status: "fixing", note: `https://github.com/a/tally/pull/${100 + i}` })
+    return id
+  })
   const asked: string[] = []
   const gh = async (_c: string, args: string[]) => (asked.push(args[2]), { ok: true, out: args[2].endsWith("/107") ? "MERGED" : "OPEN" })
   const T = Date.parse("2026-10-20T10:00:00Z")
   assert.deepEqual(await closeFinishedPrs(db, "tally", gh, T, 3), [])
-  assert.deepEqual(asked.map((u) => u.split("/").pop()), ["100", "101", "102"])
+  assert.deepEqual(
+    asked.map((u) => u.split("/").pop()),
+    ["100", "101", "102"],
+  )
   asked.length = 0
   // a minute later: the ones never checked go first, the three just checked wait their 10 minutes
   assert.deepEqual(await closeFinishedPrs(db, "tally", gh, T + 60_000, 10), [`#${ids[7]} shipped (PR merged)`])
-  assert.deepEqual(asked.map((u) => u.split("/").pop()), ["103", "104", "105", "106", "107"])
+  assert.deepEqual(
+    asked.map((u) => u.split("/").pop()),
+    ["103", "104", "105", "106", "107"],
+  )
   asked.length = 0
   assert.deepEqual(await closeFinishedPrs(db, "tally", gh, T + 2 * 60_000, 10), [])
   assert.equal(asked.length, 0) // everything was checked in the last 10 minutes: no gh call at all
   await closeFinishedPrs(db, "tally", gh, T + 11 * 60_000, 2)
-  assert.deepEqual(asked.map((u) => u.split("/").pop()), ["100", "101"]) // oldest check first
+  assert.deepEqual(
+    asked.map((u) => u.split("/").pop()),
+    ["100", "101"],
+  ) // oldest check first
 })
 
 test("graph.db: one saver per process; prune keeps the last checkpoint of tickets ended over 7 days ago", async () => {
@@ -137,19 +179,25 @@ test("graph.db: one saver per process; prune keeps the last checkpoint of ticket
   assert.equal(graphSaver(path).db.pragma("journal_mode", { simple: true }), "wal")
   const db = open(":memory:")
   const T = Date.parse("2026-10-20T10:00:00Z")
-  const old = addTicket(db, { project: "p", title: "old" }).id, fresh = addTicket(db, { project: "p", title: "fresh" }).id, live = addTicket(db, { project: "p", title: "live" }).id
+  const old = addTicket(db, { project: "p", title: "old" }).id,
+    fresh = addTicket(db, { project: "p", title: "fresh" }).id,
+    live = addTicket(db, { project: "p", title: "live" }).id
   db.prepare("UPDATE tickets SET status='shipped', updated_at=? WHERE id=?").run(new Date(T - 8 * 86_400_000).toISOString(), old)
   db.prepare("UPDATE tickets SET status='failed', updated_at=? WHERE id=?").run(new Date(T - 86_400_000).toISOString(), fresh)
   db.prepare("UPDATE tickets SET status='running', updated_at=? WHERE id=?").run(new Date(T - 30 * 86_400_000).toISOString(), live)
   const g = new Database(":memory:")
   assert.equal(pruneCheckpoints(db, g, T), 0) // no tables yet: nothing to do
-  g.exec("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, parent_checkpoint_id TEXT, type TEXT, checkpoint BLOB, metadata BLOB); CREATE TABLE writes (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)")
-  for (const id of [old, fresh, live]) for (const c of ["c1", "c2", "c3"]) {
-    g.prepare("INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id) VALUES (?, '', ?)").run(`ticket-${id}`, c)
-    g.prepare("INSERT INTO writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel) VALUES (?, '', ?, 't', 0, 'x')").run(`ticket-${id}`, c)
-  }
+  g.exec(
+    "CREATE TABLE checkpoints (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, parent_checkpoint_id TEXT, type TEXT, checkpoint BLOB, metadata BLOB); CREATE TABLE writes (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)",
+  )
+  for (const id of [old, fresh, live])
+    for (const c of ["c1", "c2", "c3"]) {
+      g.prepare("INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id) VALUES (?, '', ?)").run(`ticket-${id}`, c)
+      g.prepare("INSERT INTO writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel) VALUES (?, '', ?, 't', 0, 'x')").run(`ticket-${id}`, c)
+    }
   assert.equal(pruneCheckpoints(db, g, T), 4) // 2 checkpoints + 2 writes of the old ticket
-  const left = (id: number) => (g.prepare("SELECT checkpoint_id FROM checkpoints WHERE thread_id=? ORDER BY checkpoint_id").all(`ticket-${id}`) as { checkpoint_id: string }[]).map((r) => r.checkpoint_id)
+  const left = (id: number) =>
+    (g.prepare("SELECT checkpoint_id FROM checkpoints WHERE thread_id=? ORDER BY checkpoint_id").all(`ticket-${id}`) as { checkpoint_id: string }[]).map((r) => r.checkpoint_id)
   assert.deepEqual([left(old), left(fresh), left(live)], [["c3"], ["c1", "c2", "c3"], ["c1", "c2", "c3"]])
   assert.deepEqual(g.prepare("SELECT checkpoint_id FROM writes WHERE thread_id=?").all(`ticket-${old}`), [{ checkpoint_id: "c3" }])
 })
@@ -157,14 +205,36 @@ test("graph.db: one saver per process; prune keeps the last checkpoint of ticket
 test("kv/checks prune: dated keys and ended tickets' board/thread keys over 30 days; channels and live tickets stay; once a day", () => {
   const db = open(":memory:")
   const T = Date.parse("2026-10-20T10:00:00Z")
-  const shipped = addTicket(db, { project: "p", title: "a" }).id, failed = addTicket(db, { project: "p", title: "b" }).id
+  const shipped = addTicket(db, { project: "p", title: "a" }).id,
+    failed = addTicket(db, { project: "p", title: "b" }).id
   db.prepare("UPDATE tickets SET status='shipped', updated_at='2026-08-01T00:00:00Z' WHERE id=?").run(shipped)
   db.prepare("UPDATE tickets SET status='failed', updated_at='2026-08-01T00:00:00Z' WHERE id=?").run(failed)
   const set = (k: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES (?, '1')").run(k)
-  const gone = ["lead:tally:2026-09-01", "digest:2026-09-01", `budget:paused:${Math.round((T - 40 * 86_400_000) / 600_000)}`, "brief:sent:2026-09-01", "health:told:disk:2026-09-01", `gh:issue:${shipped}`, `discord:thread:${shipped}`, `discord:status:${shipped}`, `prcheck:${shipped}`]
-  const kept = ["lead:tally:2026-10-19", "digest:2026-10-01", `budget:paused:${Math.round(T / 600_000)}`, "discord:owner", "discord:ch:needs-you", "gh:board:tally", `gh:issue:${failed}`, `discord:thread:${failed}`, "lock"]
+  const gone = [
+    "lead:tally:2026-09-01",
+    "digest:2026-09-01",
+    `budget:paused:${Math.round((T - 40 * 86_400_000) / 600_000)}`,
+    "brief:sent:2026-09-01",
+    "health:told:disk:2026-09-01",
+    `gh:issue:${shipped}`,
+    `discord:thread:${shipped}`,
+    `discord:status:${shipped}`,
+    `prcheck:${shipped}`,
+  ]
+  const kept = [
+    "lead:tally:2026-10-19",
+    "digest:2026-10-01",
+    `budget:paused:${Math.round(T / 600_000)}`,
+    "discord:owner",
+    "discord:ch:needs-you",
+    "gh:board:tally",
+    `gh:issue:${failed}`,
+    `discord:thread:${failed}`,
+    "lock",
+  ]
   for (const k of [...gone, ...kept]) set(k)
-  logCheck(db, "disk", true, "", "2026-09-01T00:00:00Z"); logCheck(db, "disk", true, "", "2026-10-19T00:00:00Z")
+  logCheck(db, "disk", true, "", "2026-09-01T00:00:00Z")
+  logCheck(db, "disk", true, "", "2026-10-19T00:00:00Z")
   assert.equal(pruneKv(db, T), gone.length + 1)
   const keys = (db.prepare("SELECT k FROM kv ORDER BY k").all() as { k: string }[]).map((r) => r.k)
   assert.deepEqual(keys, [...kept].sort())
@@ -187,7 +257,9 @@ test("schema: only 'duplicate column' is ignored; every status in src is in STAT
     for (const m of text.matchAll(/setTicket\([^\n]*?status: "([a-z]+)"/g)) used.add(m[1])
   }
   assert.ok(used.has("fixing") && used.has("split"))
-  for (const s of used) if (!["open", "done", "active", "dropped", "new", "proposed", "approved", "rejected", "brainstorm"].includes(s)) assert.ok((STATUSES as readonly string[]).includes(s), `ticket status "${s}" is missing from STATUSES`)
+  for (const s of used)
+    if (!["open", "done", "active", "dropped", "new", "proposed", "approved", "rejected", "brainstorm"].includes(s))
+      assert.ok((STATUSES as readonly string[]).includes(s), `ticket status "${s}" is missing from STATUSES`)
 })
 
 test("pipeline health: each check, one #needs-you line per problem per day, Health line on the board and in the snapshot", async () => {
@@ -195,16 +267,25 @@ test("pipeline health: each check, one #needs-you line per problem per day, Heal
   const { statusText, healthLine } = await import("../src/view.ts")
   const { snapshot } = await import("../src/dashboard.ts")
   const db = open(":memory:")
-  const T = Date.parse("2026-10-20T10:00:00Z"), iso = (msAgo: number) => new Date(T - msAgo).toISOString(), H = 3600_000
+  const T = Date.parse("2026-10-20T10:00:00Z"),
+    iso = (msAgo: number) => new Date(T - msAgo).toISOString(),
+    H = 3600_000
   const home = mkdtempSync(`${tmpdir()}/foreman-health-`)
   mkdirSync(`${home}/logs`)
-  for (const f of ["tick.log", "telegram.log"]) { writeFileSync(`${home}/logs/${f}`, "x"); utimesSync(`${home}/logs/${f}`, new Date(T - 60_000), new Date(T - 60_000)) }
+  for (const f of ["tick.log", "telegram.log"]) {
+    writeFileSync(`${home}/logs/${f}`, "x")
+    utimesSync(`${home}/logs/${f}`, new Date(T - 60_000), new Date(T - 60_000))
+  }
   const env = { now: T, dir: home, freeGb: () => 100, claudeFound: () => true, projects: {} }
   const byName = (o = env) => Object.fromEntries(pipelineChecks(db, o).map((h) => [h.check, h]))
-  assert.deepEqual(Object.values(byName()).filter((h) => !h.ok), []) // a quiet, healthy pipeline
+  assert.deepEqual(
+    Object.values(byName()).filter((h) => !h.ok),
+    [],
+  ) // a quiet, healthy pipeline
   assert.equal(healthLine(db), "") // nothing stored yet: no board line
 
-  const t1 = addTicket(db, { project: "tally", title: "Fix the footer" }).id, t2 = addTicket(db, { project: "tally", title: "Budget screen" }).id
+  const t1 = addTicket(db, { project: "tally", title: "Fix the footer" }).id,
+    t2 = addTicket(db, { project: "tally", title: "Budget screen" }).id
   db.prepare("UPDATE tickets SET status='fixing', updated_at=? WHERE id=?").run(iso(25 * H), t1)
   db.prepare("UPDATE tickets SET status='running', updated_at=? WHERE id=?").run(iso(3 * H), t2)
   logRun(db, { project: "tally", kind: "build", ticket: t2, ok: true }, iso(45 * 60_000))
@@ -241,32 +322,44 @@ test("pipeline health: each check, one #needs-you line per problem per day, Heal
   assert.equal(Object.fromEntries(pipelineChecks(db3, env).map((x) => [x.check, x])).claude.ok, true) // found again: cleared
 
   // big database files
-  writeFileSync(`${home}/graph.db`, ""); writeFileSync(`${home}/graph.db-wal`, Buffer.alloc(501 * 1048576))
+  writeFileSync(`${home}/graph.db`, "")
+  writeFileSync(`${home}/graph.db-wal`, "")
+  truncateSync(`${home}/graph.db-wal`, 501 * 1048576) // sparse: same size, no disk used
   assert.match(byName()["graph.db"].text, /graph\.db is 501 MB/)
 
   // the watch: stored for the board, each problem once a day
   const sent: string[] = []
   const w = await pipelineWatch(db, async (t) => sent.push(t), { ...env, freeGb: () => 9 })
   assert.ok(sent.length >= 4 && sent.every((t) => t.startsWith("🩺 Dobby pipeline: ")))
-  assert.deepEqual(w.sent.sort(), w.checks.filter((x) => !x.ok).map((x) => x.check).sort())
+  assert.deepEqual(
+    w.sent.sort(),
+    w.checks
+      .filter((x) => !x.ok)
+      .map((x) => x.check)
+      .sort(),
+  )
   await pipelineWatch(db, async (t) => sent.push(t), { ...env, now: T + 60_000, freeGb: () => 9 })
   assert.equal(sent.length, w.sent.length) // same day: no repeats
   await pipelineWatch(db, async (t) => sent.push(t), { ...env, now: T + 24 * H, freeGb: () => 9 })
   assert.ok(sent.length > w.sent.length) // next day: told again
-  assert.match(statusText(db, T), /\n🩺 Health: .*review fix/)
+  assert.match(statusText(db, T), /\nHealth: .*review fix/)
   assert.ok(snapshot(db, T).health.some((x: { check: string; ok: boolean }) => x.check === "disk" && !x.ok))
   rmSync(`${home}/graph.db-wal`)
   const ok = open(":memory:")
   await pipelineWatch(ok, async () => {}, env)
-  assert.equal(healthLine(ok), `🩺 Health: all ${pipelineChecks(ok, env).length} checks ok`)
+  assert.equal(healthLine(ok), `Health: all ${pipelineChecks(ok, env).length} checks ok`)
 })
 
 test("pipeline health: a ticket that has not moved for 24 hours, reviews skipped for 2 hours, builders held by the cap for 3 hours", async () => {
   const { pipelineChecks, pipelineWatch } = await import("../src/health.ts")
   const db = open(":memory:")
-  const T = Date.parse("2026-10-20T10:00:00Z"), H = 3600_000
+  const T = Date.parse("2026-10-20T10:00:00Z"),
+    H = 3600_000
   const env = { now: T, dir: mkdtempSync(`${tmpdir()}/foreman-health3-`), freeGb: () => 100, claudeFound: () => true, projects: {}, persist: false }
-  const bad = () => pipelineChecks(db, env).filter((h) => !h.ok && ["stuck", "reviews", "cap"].includes(h.check)).map((h) => h.check)
+  const bad = () =>
+    pipelineChecks(db, env)
+      .filter((h) => !h.ok && ["stuck", "reviews", "cap"].includes(h.check))
+      .map((h) => h.check)
   const t = addTicket(db, { project: "tally", title: "Waiting card" }).id
   db.prepare("UPDATE tickets SET status='approval', updated_at=? WHERE id=?").run(new Date(T - 23 * H).toISOString(), t)
   db.prepare("INSERT INTO kv VALUES ('review:skipped-since', ?), ('cap:blocked-since', ?)").run(String(T - H), String(T - 2 * H))
@@ -279,5 +372,10 @@ test("pipeline health: a ticket that has not moved for 24 hours, reviews skipped
   const sent: string[] = []
   await pipelineWatch(db, async (x) => void sent.push(x), env)
   await pipelineWatch(db, async (x) => void sent.push(x), env)
-  assert.equal(sent.filter((s) => /not moved for over 24 hours|skipped for 3 hours|budget cap for 4 hours/.test(s)).length, 3)
+  assert.equal(sent.filter((s) => /not moved for over 24 hours|skipped for 3 hours|held for 4 hours/.test(s)).length, 3)
+  // the same decision the builders act on: a build started after the hold began means the hold lifted, and the scan's own reason is named
+  db.prepare("INSERT INTO kv VALUES ('review:scan:last', ?)").run(JSON.stringify({ at: T, skipped: "usage unreadable: 1 builds in the last 5h already" }))
+  db.prepare("INSERT INTO runs (kind, project, model, ok, at) VALUES ('build', 'tally', 'x', 1, ?)").run(new Date(T - H).toISOString())
+  assert.deepEqual(bad(), ["stuck", "reviews"])
+  assert.match(pipelineChecks(db, env).find((h) => h.check === "reviews")!.text, /usage unreadable/)
 })

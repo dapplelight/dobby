@@ -18,7 +18,16 @@ const repo = (dir: string, remotes: Record<string, string> = { origin: "https://
   for (const [n, u] of Object.entries(remotes)) spawnSync("git", ["-C", dir, "remote", "add", n, u])
   return dir
 }
-const fake = (dir: string): Detected => ({ dir, pm: "npm", install: "true", test: "true", deploy: null, base: "main", remote: /noremote|gitlab|ghe/.test(dir) ? null : `acme/${dir.split("/").pop()}`, ...(/gitlab/.test(dir) ? { skip: "other" as const } : /noremote/.test(dir) ? { skip: "none" as const } : /ghe/.test(dir) ? { skip: "ghe" as const } : {}) })
+const fake = (dir: string): Detected => ({
+  dir,
+  pm: "npm",
+  install: "true",
+  test: "true",
+  deploy: null,
+  base: "main",
+  remote: /noremote|gitlab|ghe/.test(dir) ? null : `acme/${dir.split("/").pop()}`,
+  ...(/gitlab/.test(dir) ? { skip: "other" as const } : /noremote/.test(dir) ? { skip: "none" as const } : /ghe/.test(dir) ? { skip: "ghe" as const } : {}),
+})
 /** a runner that only answers ssh -G from a table and records every call; gh answers `ghUrl` */
 const runner = (ssh: Record<string, string>, ghUrl = "") => {
   const calls: string[] = []
@@ -31,8 +40,12 @@ const runner = (ssh: Record<string, string>, ghUrl = "") => {
 }
 
 test("nested layouts: two levels are scanned (~/code/org/repo), three are not; the current folder is offered when it is a repo inside home", () => {
-  repo(`${home}/code/flat`); repo(`${home}/code/acme/api`); repo(`${home}/code/acme/web`); repo(`${home}/code/acme/deep/too-deep`)
-  mkdirSync(`${home}/code/node_modules/pkg/inner`, { recursive: true }); repo(`${home}/code/node_modules/pkg/inner`)
+  repo(`${home}/code/flat`)
+  repo(`${home}/code/acme/api`)
+  repo(`${home}/code/acme/web`)
+  repo(`${home}/code/acme/deep/too-deep`)
+  mkdirSync(`${home}/code/node_modules/pkg/inner`, { recursive: true })
+  repo(`${home}/code/node_modules/pkg/inner`)
   const names = scanRepos([`${home}/code`], fake).repos.map((d) => d.dir.split("/").pop())
   assert.deepEqual(names.sort(), ["api", "flat", "web"])
   // the current folder: listed first when it is a repo, once, and only inside home
@@ -68,8 +81,17 @@ test("ssh host alias: the real host comes from ssh -G, nothing connects; gh repo
 test("remotes: origin first, else the first GitHub remote; GitLab, Bitbucket, none and Enterprise say why they are skipped", () => {
   const none = runner({})
   // the runtime fetches, pushes and reads refs from origin only, so a GitHub remote with another name is not accepted
-  assert.deepEqual(remoteInfo(repo(`${home}/r/both`, { gitlab: "https://gitlab.com/a/b.git", "upstream-gh": "git@github.com:alice/both.git" }), none.run), { remote: null, skip: "name", remoteName: "upstream-gh" })
-  assert.deepEqual(remoteInfo(repo(`${home}/r/both2`, { origin: "https://gitlab.com/a/b.git", gh: "git@github.com:alice/both.git" }), none.run), { remote: null, skip: "name", remoteName: "gh", oldOrigin: "gitlab" })
+  assert.deepEqual(remoteInfo(repo(`${home}/r/both`, { gitlab: "https://gitlab.com/a/b.git", "upstream-gh": "git@github.com:alice/both.git" }), none.run), {
+    remote: null,
+    skip: "name",
+    remoteName: "upstream-gh",
+  })
+  assert.deepEqual(remoteInfo(repo(`${home}/r/both2`, { origin: "https://gitlab.com/a/b.git", gh: "git@github.com:alice/both.git" }), none.run), {
+    remote: null,
+    skip: "name",
+    remoteName: "gh",
+    oldOrigin: "gitlab",
+  })
   assert.deepEqual(remoteInfo(repo(`${home}/r/two`, { fork: "https://github.com/me/two", origin: "https://github.com/up/two" }), none.run), { remote: "up/two" }, "origin wins when it is GitHub")
   assert.deepEqual(remoteInfo(repo(`${home}/r/lab`, { origin: "git@gitlab.com:a/b.git" }), none.run), { remote: null, skip: "other" })
   assert.deepEqual(remoteInfo(repo(`${home}/r/bb`, { origin: "https://bitbucket.org/a/b" }), none.run), { remote: null, skip: "other" })
@@ -83,13 +105,22 @@ test("remotes: origin first, else the first GitHub remote; GitLab, Bitbucket, no
 
 test("skipped repos: one plain line with a count and names; GitHub Enterprise has its own line", () => {
   assert.deepEqual(skippedLines([]), [])
-  assert.deepEqual(skippedLines([{ name: "a", why: "none" }, { name: "b", why: "other" }]), ["Skipped 2 repos without a GitHub remote: a, b"])
+  assert.deepEqual(
+    skippedLines([
+      { name: "a", why: "none" },
+      { name: "b", why: "other" },
+    ]),
+    ["Skipped 2 repos without a GitHub remote: a, b"],
+  )
   assert.deepEqual(skippedLines([{ name: "solo", why: "none" }]), ["Skipped 1 repo without a GitHub remote: solo"])
   assert.deepEqual(skippedLines([{ name: "c", why: "ghe" }]), ["GitHub Enterprise isn't supported yet. Skipped 1 repo: c"])
   const many = Array.from({ length: 10 }, (_, i) => ({ name: `r${i}`, why: "none" as const }))
   assert.match(skippedLines(many)[0], /^Skipped 10 repos without a GitHub remote: r0, .*r7 and 2 more$/)
   const scan = scanRepos([`${home}/mix`], fake)
-  repo(`${home}/mix/ok`); repo(`${home}/mix/noremote-a`, {}); repo(`${home}/mix/gitlab-b`, {}); repo(`${home}/mix/ghe-c`, {})
+  repo(`${home}/mix/ok`)
+  repo(`${home}/mix/noremote-a`, {})
+  repo(`${home}/mix/gitlab-b`, {})
+  repo(`${home}/mix/ghe-c`, {})
   const s = scanRepos([`${home}/mix`], fake)
   assert.deepEqual([scan.repos.length, s.repos.map((d) => d.dir.split("/").pop())], [0, ["ok"]])
   assert.deepEqual(skippedLines(s.skipped), ["Skipped 2 repos without a GitHub remote: gitlab-b, noremote-a", "GitHub Enterprise isn't supported yet. Skipped 1 repo: ghe-c"])
@@ -106,13 +137,20 @@ test("a repo whose origin is on GitLab or elsewhere: the fix moves origin out of
   assert.equal(detectRepo(repo(`${home}/r/bb-first`, { origin: "https://bitbucket.org/a/b", gh: "git@github.com:alice/b.git" }), none.run).oldOrigin, "bitbucket")
   assert.equal(detectRepo(repo(`${home}/r/other-first`, { origin: "https://git.example.com/a/b", gh: "git@github.com:alice/b.git" }), none.run).oldOrigin, "old-origin")
   assert.equal(detectRepo(repo(`${home}/r/no-origin`, { gh: "git@github.com:alice/b.git" }), none.run).oldOrigin, undefined)
-  assert.deepEqual(skippedRows([{ name: "lab-first", why: "name", note: "gh", old: "gitlab" }]), [{ text: "Skipped lab-first: its GitHub remote is gh, not origin.", fix: "git remote rename origin gitlab && git remote rename gh origin" }])
+  assert.deepEqual(skippedRows([{ name: "lab-first", why: "name", note: "gh", old: "gitlab" }]), [
+    { text: "Skipped lab-first: its GitHub remote is gh, not origin.", fix: "git remote rename origin gitlab && git remote rename gh origin" },
+  ])
 })
 
 test("same name in two folders: the second is named in a line, not dropped silently", () => {
-  repo(`${home}/dup/a/x`); repo(`${home}/dup/b/x`); repo(`${home}/dup/c/y`)
+  repo(`${home}/dup/a/x`)
+  repo(`${home}/dup/b/x`)
+  repo(`${home}/dup/c/y`)
   const s = scanRepos([`${home}/dup`], fake)
-  assert.deepEqual(s.repos.map((d) => d.dir.split("/").slice(-2).join("/")), ["a/x", "c/y"])
+  assert.deepEqual(
+    s.repos.map((d) => d.dir.split("/").slice(-2).join("/")),
+    ["a/x", "c/y"],
+  )
   assert.deepEqual(skippedLines(s.skipped), ["Skipped x (b/x): a project named x already exists"])
 })
 
@@ -121,35 +159,71 @@ test("runtime lookups resolve an ssh-alias origin: board repo, PR --repo, ship p
   setRemoteRunner(fakeRun.run)
   try {
     const d = repo(`${home}/aliased`, { origin: "git@github-work:org/aliased.git" })
-    const git = (a: string[], cwd: string) => { const r = spawnSync("git", a, { cwd, encoding: "utf8" }); return { ok: r.status === 0, out: r.stdout } }
-    assert.equal(repoOf(d, (c, a, cwd) => git(a, cwd!)), "org/aliased", "board lookup")
+    const git = (a: string[], cwd: string) => {
+      const r = spawnSync("git", a, { cwd, encoding: "utf8" })
+      return { ok: r.status === 0, out: r.stdout }
+    }
+    assert.equal(
+      repoOf(d, (c, a, cwd) => git(a, cwd!)),
+      "org/aliased",
+      "board lookup",
+    )
     assert.deepEqual(repoArgs(d, git), ["--repo", "org/aliased"], "gh pr create --repo")
     assert.deepEqual(await repoArgsAsync(d), ["--repo", "org/aliased"])
     assert.equal(await prHead(d, "dobby/1", "up/aliased"), "org:dobby/1")
     assert.equal(repoOfUrl("git@github-work:org/aliased.git"), "org/aliased")
     const calls: string[][] = []
-    const out = await shipPreflight(async (cmd, args) => { calls.push([cmd, ...args]); return { ok: true, out: cmd === "gh" && args[0] === "repo" ? "org/aliased WRITE" : "git@github-work:org/aliased.git" } }, { wt: d, branch: "dobby/1", verify: "true" })
+    const out = await shipPreflight(
+      async (cmd, args) => {
+        calls.push([cmd, ...args])
+        return { ok: true, out: cmd === "gh" && args[0] === "repo" ? "org/aliased WRITE" : "git@github-work:org/aliased.git" }
+      },
+      { wt: d, branch: "dobby/1", verify: "true" },
+    )
     assert.equal(out, "")
-    assert.deepEqual(calls.find((c) => c[1] === "repo"), ["gh", "repo", "view", "org/aliased", "--json", "nameWithOwner,viewerPermission", "-q", '.nameWithOwner + " " + .viewerPermission'])
-    assert.deepEqual(calls.find((c) => c[1] === "push"), ["git", "push", "--dry-run", "origin", "HEAD:refs/heads/dobby/1"], "git itself resolves the alias on push and fetch")
-    assert.ok(fakeRun.calls.every((c) => c.startsWith("ssh -G ")), "only ssh -G was asked")
+    assert.deepEqual(
+      calls.find((c) => c[1] === "repo"),
+      ["gh", "repo", "view", "org/aliased", "--json", "nameWithOwner,viewerPermission", "-q", '.nameWithOwner + " " + .viewerPermission'],
+    )
+    assert.deepEqual(
+      calls.find((c) => c[1] === "push"),
+      ["git", "push", "--dry-run", "origin", "HEAD:refs/heads/dobby/1"],
+      "git itself resolves the alias on push and fetch",
+    )
+    assert.ok(
+      fakeRun.calls.every((c) => c.startsWith("ssh -G ")),
+      "only ssh -G was asked",
+    )
     // a repo with only a differently named GitHub remote has no origin: the board and PR lookups find nothing, and setup does not accept it
     const g = repo(`${home}/gh-named`, { "upstream-gh": "git@github.com:org/gh-named.git" })
-    assert.equal(repoOf(g, (c, a, cwd) => git(a, cwd!)), null)
+    assert.equal(
+      repoOf(g, (c, a, cwd) => git(a, cwd!)),
+      null,
+    )
     assert.deepEqual(repoArgs(g, git), [])
-    assert.equal(scanRepos([`${home}`], (dir) => ({ ...fake(dir), ...detectRepo(dir, fakeRun.run) })).repos.some((x) => x.dir === g), false)
-  } finally { setRemoteRunner(null) }
+    assert.equal(
+      scanRepos([`${home}`], (dir) => ({ ...fake(dir), ...detectRepo(dir, fakeRun.run) })).repos.some((x) => x.dir === g),
+      false,
+    )
+  } finally {
+    setRemoteRunner(null)
+  }
 })
 
 test("forks: gh repo view says isFork and the parent; a non-fork or an error is null; the question is the same text everywhere", () => {
-  const gh = (out: string, ok = true) => (a: string[]) => (assert.deepEqual(a, ["repo", "view", "me/app", "--json", "isFork,parent"]), { ok, out })
+  const gh =
+    (out: string, ok = true) =>
+    (a: string[]) => (assert.deepEqual(a, ["repo", "view", "me/app", "--json", "isFork,parent"]), { ok, out })
   assert.equal(forkParent("me/app", gh(JSON.stringify({ isFork: true, parent: { name: "app", owner: { login: "up" } } }))), "up/app")
   assert.equal(forkParent("me/app", gh(JSON.stringify({ isFork: true, parent: { nameWithOwner: "up/app" } }))), "up/app")
   assert.equal(forkParent("me/app", gh(JSON.stringify({ isFork: false, parent: null }))), null)
   assert.equal(forkParent("me/app", gh("", false)), null)
   assert.equal(forkParent("me/app", gh("not json")), null)
   const q = forkAsk("app", "me/app", "up/app")
-  assert.deepEqual(q.options.map((o) => o.value), ["fork", "upstream"])
+  assert.deepEqual(
+    q.options.map((o) => o.value),
+    ["fork", "upstream"],
+  )
   assert.equal(q.options[0].label, "Your fork (me/app)")
   assert.ok(!/—|–/.test(JSON.stringify(q)))
 })
@@ -160,8 +234,14 @@ test("upstream: stored in the project file, used for first-ticket issues and the
   assert.match(draftFor("app", { ...base, upstream: "up/app" }, "~/app"), /base: main\nupstream: up\/app\ninstall: npm ci/)
   const asked: string[] = []
   const issues = (r: string) => (asked.push(r), JSON.stringify([{ number: 1, title: "Do it", body: "Done when: the thing works as the issue says it should.", labels: [] }]))
-  assert.deepEqual(firstTicketCandidates([base], issues).map((c) => c.remote), ["me/app"])
-  assert.deepEqual(firstTicketCandidates([{ ...base, upstream: "up/app" }], issues).map((c) => c.remote), ["up/app"])
+  assert.deepEqual(
+    firstTicketCandidates([base], issues).map((c) => c.remote),
+    ["me/app"],
+  )
+  assert.deepEqual(
+    firstTicketCandidates([{ ...base, upstream: "up/app" }], issues).map((c) => c.remote),
+    ["up/app"],
+  )
   assert.deepEqual(asked, ["me/app", "up/app"])
   const git = () => ({ ok: true, out: "git@github.com:me/app.git\n" })
   assert.deepEqual(repoArgs(base.dir, git), ["--repo", "me/app"])

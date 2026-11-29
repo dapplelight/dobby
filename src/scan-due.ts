@@ -10,7 +10,13 @@ export function scanIfDue(db: DB, o: { discord: boolean; start: () => void; now?
   if (o.discord) return false
   const now = o.now ?? Date.now()
   const get = (k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-  const last = (() => { try { return Number(JSON.parse(get("review:scan:last") ?? "{}").at) || 0 } catch { return 0 } })()
+  const last = (() => {
+    try {
+      return Number(JSON.parse(get("review:scan:last") ?? "{}").at) || 0
+    } catch {
+      return 0
+    }
+  })()
   const claim = Number(get(KEY)) || 0
   if (now - last < EVERY) return false
   if (claim > last && now - claim < o.staleMs) return false // a scan started after the last finished one and is not past its timeout

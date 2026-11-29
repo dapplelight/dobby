@@ -25,7 +25,7 @@ export const RULES: [string, RegExp][] = [
   ["huggingface-token", /\bhf_[A-Za-z0-9]{30,}/],
   ["discord-webhook", /discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+/],
   ["url-credentials", /https?:\/\/[^/\s:@]+:[^/\s@]+@/],
-  ["bearer-token", /Authorization:\s*Bearer\s+[A-Za-z0-9._~+\/=-]{20,}/i],
+  ["bearer-token", /Authorization:\s*Bearer\s+[A-Za-z0-9._~+/=-]{20,}/i],
 ]
 const ENV_FILE = /(^|\/)\.env(\.(?!example|sample|template)[\w.-]+)?$/
 const LOCK = /(^|\/)(package-lock\.json|bun\.lockb?|yarn\.lock|pnpm-lock\.yaml|npm-shrinkwrap\.json)$/
@@ -35,16 +35,41 @@ type Added = { file: string; line: number; text: string; ctx: string; isNew: boo
 
 /** Added lines with their new-side line numbers. `ctx` = the last context-or-added line before, to pair lockfile name/version lines. */
 function* addedLines(diff: string): Generator<Added> {
-  let file = "", isNew = false, hunk = false, n = 0, ctx = ""
+  let file = "",
+    isNew = false,
+    hunk = false,
+    n = 0,
+    ctx = ""
   for (const l of diff.split("\n")) {
-    if (l.startsWith("diff --git ")) { hunk = false; file = ""; isNew = false; continue }
-    if (!hunk && l.startsWith("--- ")) { isNew = l === "--- /dev/null"; continue }
-    if (!hunk && l.startsWith("+++ ")) { file = l.slice(4).replace(/^b\//, ""); continue }
+    if (l.startsWith("diff --git ")) {
+      hunk = false
+      file = ""
+      isNew = false
+      continue
+    }
+    if (!hunk && l.startsWith("--- ")) {
+      isNew = l === "--- /dev/null"
+      continue
+    }
+    if (!hunk && l.startsWith("+++ ")) {
+      file = l.slice(4).replace(/^b\//, "")
+      continue
+    }
     const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l)
-    if (h) { hunk = true; n = Number(h[1]); ctx = ""; continue }
+    if (h) {
+      hunk = true
+      n = Number(h[1])
+      ctx = ""
+      continue
+    }
     if (!hunk || !file || file === "/dev/null") continue
-    if (l.startsWith("+")) { yield { file, line: n++, text: l.slice(1), ctx, isNew }; ctx = l.slice(1) }
-    else if (l.startsWith(" ")) { n++; ctx = l.slice(1) }
+    if (l.startsWith("+")) {
+      yield { file, line: n++, text: l.slice(1), ctx, isNew }
+      ctx = l.slice(1)
+    } else if (l.startsWith(" ")) {
+      n++
+      ctx = l.slice(1)
+    }
   }
 }
 
@@ -56,8 +81,12 @@ export function scanDiff(diff: string): { hits: Hit[]; deps: string[] } {
   const envSeen = new Set<string>()
   for (const a of addedLines(diff)) {
     const lock = LOCK.test(a.file)
-    if (ENV_FILE.test(a.file) && a.isNew && !envSeen.has(a.file)) { envSeen.add(a.file); hits.push({ file: a.file, line: a.line, rule: "env-file" }) }
-    if (!lock) { // lockfile integrity hashes look like tokens
+    if (ENV_FILE.test(a.file) && a.isNew && !envSeen.has(a.file)) {
+      envSeen.add(a.file)
+      hits.push({ file: a.file, line: a.line, rule: "env-file" })
+    }
+    if (!lock) {
+      // lockfile integrity hashes look like tokens
       const rule = RULES.find(([, re]) => re.test(a.text))
       if (rule) hits.push({ file: a.file, line: a.line, rule: rule[0] })
     }
@@ -65,10 +94,14 @@ export function scanDiff(diff: string): { hits: Hit[]; deps: string[] } {
     if (MANIFEST.test(a.file) && (m = /^\s*"(@?[\w./-]+)":\s*"([^"]+)",?\s*$/.exec(a.text)) && !["name", "version"].includes(m[1]) && VERSION.test(m[2])) deps.add(`${m[1]}@${m[2]}`)
     else if (lock) {
       // package-lock: "node_modules/x": { ... "version": "1.2.3" }   bun.lock: "x": ["x@1.2.3", ...   yarn: x@^1: + version "1.2.3"   pnpm: x@1.2.3:
-      if ((m = /^\s*"version":\s*"([^"]+)"/.exec(a.text))) { const n = /"(?:[^"]*node_modules\/)?([^"]+)":\s*\{\s*$/.exec(a.ctx); if (n) deps.add(`${n[1]}@${m[1]}`) }
-      else if ((m = /^\s*"[^"]+":\s*\["(@?[^"@]+)@([^"]+)"/.exec(a.text))) deps.add(`${m[1]}@${m[2]}`)
-      else if ((m = /^\s*version:?\s+"?([^"\s]+)"?\s*$/.exec(a.text))) { const n = /^"?(@?[^@\s"]+)@/.exec(a.ctx); if (n) deps.add(`${n[1]}@${m[1]}`) }
-      else if ((m = /^\s*'?\/?(@?[^@\s'/:]+(?:\/[^@\s'/:]+)?)@(\d[^\s':()]*)'?:\s*$/.exec(a.text))) deps.add(`${m[1]}@${m[2]}`)
+      if ((m = /^\s*"version":\s*"([^"]+)"/.exec(a.text))) {
+        const n = /"(?:[^"]*node_modules\/)?([^"]+)":\s*\{\s*$/.exec(a.ctx)
+        if (n) deps.add(`${n[1]}@${m[1]}`)
+      } else if ((m = /^\s*"[^"]+":\s*\["(@?[^"@]+)@([^"]+)"/.exec(a.text))) deps.add(`${m[1]}@${m[2]}`)
+      else if ((m = /^\s*version:?\s+"?([^"\s]+)"?\s*$/.exec(a.text))) {
+        const n = /^"?(@?[^@\s"]+)@/.exec(a.ctx)
+        if (n) deps.add(`${n[1]}@${m[1]}`)
+      } else if ((m = /^\s*'?\/?(@?[^@\s'/:]+(?:\/[^@\s'/:]+)?)@(\d[^\s':()]*)'?:\s*$/.exec(a.text))) deps.add(`${m[1]}@${m[2]}`)
     }
   }
   return { hits, deps: [...deps].sort() }
@@ -115,7 +148,14 @@ export function scanBranch(diff: string): { hits: Hit[]; deps: string[]; tool: s
   const gl = gitleaksHits(diff)
   const all = [...hits, ...(gl ?? [])]
   const seen = new Set<string>()
-  return { hits: all.filter((h) => { const k = `${h.file}:${h.line}:${h.rule}`; return !seen.has(k) && seen.add(k) }), deps, tool: gl ? "gitleaks+regex" : "regex" }
+  return {
+    hits: all.filter((h) => {
+      const k = `${h.file}:${h.line}:${h.rule}`
+      return !seen.has(k) && seen.add(k)
+    }),
+    deps,
+    tool: gl ? "gitleaks+regex" : "regex",
+  }
 }
 
 export const hitLines = (hits: Hit[]) => hits.map((h) => `${h.file}:${h.line} (${h.rule})`).join("\n")

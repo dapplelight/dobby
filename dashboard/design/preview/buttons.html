@@ -1,0 +1,25 @@
+<!-- @dsCard group="Components" -->
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dobby · Buttons</title>
+    <link rel="stylesheet" href="dobby.css" />
+  </head>
+  <body>
+    <h1 class="card-title">Buttons</h1>
+    <p class="card-sub">The accent marks the one primary action per view. Disabled buttons stay visible and say why. A key hint sits inside on desktop.</p>
+    <div class="stack">
+      <div class="line">
+        <button class="btn btn-primary">Merge <span class="kbd">M</span></button><button class="btn">Retry <span class="kbd">R</span></button><button class="btn btn-ghost">Show the diff</button
+        ><button class="btn btn-broken">Pause everything</button>
+      </div>
+      <div class="line"><button class="btn btn-primary btn-sm">Fix findings</button><button class="btn btn-sm">Queue it</button><button class="btn btn-sm btn-ghost">Back to default</button></div>
+      <div class="line">
+        <button class="btn btn-primary" aria-disabled="true" title="Read-only: run dobby dashboard open to sign this browser in">Merge</button><button class="btn" aria-disabled="true">Retry</button
+        ><span class="note">Disabled with a reason (signed-out browser)</span>
+      </div>
+    </div>
+  </body>
+</html>

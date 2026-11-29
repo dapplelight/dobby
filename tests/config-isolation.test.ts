@@ -13,13 +13,15 @@ test("configDir is DOBBY_CONFIG's folder when it is set", () => {
 })
 
 test("with DOBBY_CONFIG and DOBBY_DIR set, project, company, key-file and machine-id paths never touch HOME's .config/dobby", () => {
-  const t = mkdtempSync(`${tmpdir()}/dobby-iso-`), home = mkdtempSync(`${tmpdir()}/dobby-home-`)
+  const t = mkdtempSync(`${tmpdir()}/dobby-iso-`),
+    home = mkdtempSync(`${tmpdir()}/dobby-home-`)
   mkdirSync(`${home}/.config/dobby/projects`, { recursive: true })
   delete process.env.DOBBY_SECRETS
   const code = `const c = await import("./src/config.ts"), l = await import("./src/lib.ts"), n = await import("./src/notify.ts"), s = await import("./src/setup-edge.ts")
     console.log(JSON.stringify([c.configDir(), c.privatePath(), c.projectsDir(), l.companyPath(), n.secretsFile()])); s.machineId()`
   const r = spawnSync("node", ["--no-warnings", "--input-type=module", "-e", code], {
-    cwd: new URL("..", import.meta.url).pathname, encoding: "utf8",
+    cwd: new URL("..", import.meta.url).pathname,
+    encoding: "utf8",
     env: { ...process.env, NODE_TEST_CONTEXT: "", HOME: home, DOBBY_CONFIG: `${t}/c/config.json`, DOBBY_DIR: `${t}/d`, DOBBY_PROJECTS: "" },
   })
   assert.equal(r.status, 0, r.stderr)
@@ -31,7 +33,9 @@ test("with DOBBY_CONFIG and DOBBY_DIR set, project, company, key-file and machin
 })
 
 test("strayDrafts: an isolated install with no project files, while the default folder has some, is pointed at them (read only)", () => {
-  const t = mkdtempSync(`${tmpdir()}/dobby-stray-`), home = `${t}/home`, env = { DOBBY_CONFIG: `${t}/inst/config.json` }
+  const t = mkdtempSync(`${tmpdir()}/dobby-stray-`),
+    home = `${t}/home`,
+    env = { DOBBY_CONFIG: `${t}/inst/config.json` }
   mkdirSync(`${home}/.config/dobby/projects`, { recursive: true })
   mkdirSync(`${t}/inst/projects`, { recursive: true })
   assert.equal(strayDrafts(env, home, "linux"), "") // default has nothing

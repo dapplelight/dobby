@@ -4,6 +4,8 @@ description: "Upgrade Dobby to the latest version and point the background jobs 
 sidebar: { group: Guides, order: 13 }
 ---
 
+Upgrade takes a minute. Your tickets, settings and secrets stay where they are.
+
 1. Install the latest version.
 
    ```bash title="Terminal"
@@ -22,4 +24,4 @@ sidebar: { group: Guides, order: 13 }
    dobby --version
    ```
 
-If you use `dobby start` instead of the jobs, restart it after the upgrade.
+`dobby --version` should print the new number. If you use `dobby start` instead of the jobs, stop it and start it again. If something looks wrong after the upgrade, run `dobby doctor` (see [Fix common problems](troubleshooting.md)).

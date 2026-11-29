@@ -49,14 +49,19 @@ test("none: never promoted at onboarding, even with a chooser", async () => {
 test("ask in a terminal: yes queues the top 3, pick queues the chosen, no holds", async () => {
   let shown: string[] = []
   let db = fresh()
-  await lead.onboardPromote(db, "tally", "ask", async (t) => { shown = t; return t.map((_, i) => i) })
-  assert.equal(shown.length, 3); assert.equal(ready(db), 3)
+  await lead.onboardPromote(db, "tally", "ask", async (t) => {
+    shown = t
+    return t.map((_, i) => i)
+  })
+  assert.equal(shown.length, 3)
+  assert.equal(ready(db), 3)
   db = fresh()
   await lead.onboardPromote(db, "tally", "ask", async () => [1])
   assert.equal(ready(db), 1)
   db = fresh()
   await lead.onboardPromote(db, "tally", "ask", async () => [])
-  assert.equal(ready(db), 0); assert.equal(lead.leadDue(db, proj, later).length, 0)
+  assert.equal(ready(db), 0)
+  assert.equal(lead.leadDue(db, proj, later).length, 0)
 })
 
 test("queueing a ticket by hand lifts the hold", async () => {

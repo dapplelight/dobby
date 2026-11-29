@@ -8,7 +8,8 @@ process.env.DOBBY_DIR = mkdtempSync(`${tmpdir()}/dobby-scandue-`)
 const { open } = await import("../src/db.ts")
 const { scanIfDue } = await import("../src/scan-due.ts")
 
-const M = 60_000, STALE = 90 * M
+const M = 60_000,
+  STALE = 90 * M
 
 test("review scan without Discord: starts when none ran for 15 minutes, not twice, not with the listener", () => {
   const db = open(":memory:")

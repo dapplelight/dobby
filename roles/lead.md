@@ -18,6 +18,7 @@ Rank by the owner's GOALS below: work on goal rank 1 comes before rank 2, and so
 5. SPLIT each L ticket that has a PRD (listed below) into a program: 2-6 S/M tickets in build order, each a thin slice that works and can be checked on its own. The Program Manager runs them one after another.
 6. DEPENDENCIES: when a new ticket builds on another ticket that is not shipped yet ("slice 2", "builds on #X", needs code from an open PR), set "depends_on" to that ticket's id. It then waits until the parent is shipped instead of starting from main and failing.
 7. Leave alone anything that needs the owner: deploys, migrations, production, Play Console, releases, secrets or tokens, payments, real finance data, titles starting "Owner:". Code blocks these anyway; don't waste picks on them.
+Ticket titles are the outcome in everyday words, under 70 characters, no "feat:" or jargon. A "done when" opens with what the user will see, short sentences, no filler (comprehensive, robust, seamless, leverage, ensure).
 Fewer, better picks beat filling the quota. Zero is a fine answer if nothing is worth doing.
 End with ONLY one JSON line:
 {"promote":[{"id":<ticket id>,"engineer":"mobile|web|backend"}],"new":[{"title":"...","done_when":"...","size":"<a name from SIZES>","priority":0-100,"goal":<goal id>,"engineer":"mobile|web|backend","depends_on":<parent ticket id or omit>,"why":"..."}],"programs":[{"from":<L ticket id>,"title":"...","tickets":[{"title":"...","done_when":"...","size":"S|M","engineer":"mobile|web|backend"}]}],"note":"one plain line: what you chose and why"}

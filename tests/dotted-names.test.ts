@@ -42,5 +42,8 @@ test("setup lists a repo folder named example.com, slugs one with a space, and l
   const root = mkdtempSync(`${dir}/root-`)
   for (const n of ["example.com", "with space", ".dotfirst"]) mkdirSync(`${root}/${n}/.git`, { recursive: true })
   const d = (dir: string) => ({ dir, pm: "npm", install: "true", test: null, deploy: null, base: "main", remote: "acme/x" })
-  assert.deepEqual(findRepos(root, d).map((r) => r.dir.split("/").pop()), ["example.com", "with space"]) // the project name of the second is with-space (slugName)
+  assert.deepEqual(
+    findRepos(root, d).map((r) => r.dir.split("/").pop()),
+    ["example.com", "with space"],
+  ) // the project name of the second is with-space (slugName)
 })

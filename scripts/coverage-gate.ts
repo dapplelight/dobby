@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { testEnv } from "./test-env.ts"
 
 const ROOT = new URL("../", import.meta.url).pathname
 export const OVERALL = 80
@@ -41,28 +42,59 @@ export function check(rows: Row[], overall = OVERALL, gated = GATED): string[] {
 
 if (import.meta.main) {
   const tmp = mkdtempSync(`${tmpdir()}/dobby-coverage-`)
-  const lcov = `${tmp}/lcov.info`, spec = `${tmp}/spec.txt`
-  const r = spawnSync(process.execPath, [
-    "--no-warnings", "--experimental-test-coverage", "--test-coverage-include=src/**",
-    "--test-reporter=spec", `--test-reporter-destination=${spec}`, "--test-reporter=lcov", `--test-reporter-destination=${lcov}`,
-    "--test", "tests/*.test.ts", "tests/e2e/*.e2e.test.ts",
-  ], { cwd: ROOT, stdio: "inherit", env: { ...process.env } })
+  const lcov = `${tmp}/lcov.info`,
+    spec = `${tmp}/spec.txt`
+  const r = spawnSync(
+    process.execPath,
+    [
+      "--no-warnings",
+      "--experimental-test-coverage",
+      "--test-coverage-include=src/**",
+      "--test-reporter=spec",
+      `--test-reporter-destination=${spec}`,
+      "--test-reporter=lcov",
+      `--test-reporter-destination=${lcov}`,
+      "--test",
+      "--test-force-exit",
+      "tests/*.test.ts",
+      "tests/e2e/*.e2e.test.ts",
+    ],
+    { cwd: ROOT, stdio: "inherit", env: testEnv(tmp) },
+  ) // empty HOME, no keychain, no tokens (scripts/test-env.ts)
   const report = readFileSync(spec, "utf8")
-  const summary = report.split("\n").filter((l) => /^ℹ (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) /.test(l)).join("\n")
+  const summary = report
+    .split("\n")
+    .filter((l) => /^ℹ (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) /.test(l))
+    .join("\n")
   console.log(summary)
   if (r.status !== 0) {
-    console.log(report.split("\n").filter((l) => /^(✖|\s+✖)/.test(l)).join("\n"))
+    console.log(
+      report
+        .split("\n")
+        .filter((l) => /^(✖|\s+✖)/.test(l))
+        .join("\n"),
+    )
     console.error("coverage: the tests failed, so the coverage gate was not applied")
     process.exit(r.status ?? 1)
   }
   const rows = parseLcov(readFileSync(lcov, "utf8")).filter((x) => x.file.startsWith("src/"))
   const total = { found: rows.reduce((n, x) => n + x.found, 0), hit: rows.reduce((n, x) => n + x.hit, 0) }
-  console.log(`\nsrc/ line coverage: ${pct(total).toFixed(1)}% (${total.hit}/${total.found}); gate ${OVERALL}% overall, ${Object.entries(GATED).map(([f, m]) => `${f.replace("src/", "")} ${m}%`).join(", ")}`)
+  console.log(
+    `\nsrc/ line coverage: ${pct(total).toFixed(1)}% (${total.hit}/${total.found}); gate ${OVERALL}% overall, ${Object.entries(GATED)
+      .map(([f, m]) => `${f.replace("src/", "")} ${m}%`)
+      .join(", ")}`,
+  )
   console.log("\ngated files:")
-  for (const f of Object.keys(GATED)) { const x = rows.find((y) => y.file === f); if (x) console.log(line(x, GATED[f])) }
+  for (const f of Object.keys(GATED)) {
+    const x = rows.find((y) => y.file === f)
+    if (x) console.log(line(x, GATED[f]))
+  }
   console.log("\nweakest 10 files:")
   for (const x of [...rows].sort((a, b) => pct(a) - pct(b)).slice(0, 10)) console.log(line(x))
   const bad = check(rows)
-  if (bad.length) { console.error(`\ncoverage gate failed:\n- ${bad.join("\n- ")}`); process.exit(1) }
+  if (bad.length) {
+    console.error(`\ncoverage gate failed:\n- ${bad.join("\n- ")}`)
+    process.exit(1)
+  }
   console.log("\ncoverage gate passed")
 }

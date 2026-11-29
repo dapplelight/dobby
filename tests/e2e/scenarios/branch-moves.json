@@ -9,8 +9,6 @@
         "reply": "Added src/farewell.js and a test for it."
       }
     ],
-    "review": [
-      { "push": { "branch": "dobby/1", "files": { "NOTES.md": "pushed by someone else while the review ran\n" } } }
-    ]
+    "review": [{ "push": { "branch": "dobby/1", "files": { "NOTES.md": "pushed by someone else while the review ran\n" } } }]
   }
 }

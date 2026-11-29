@@ -118,7 +118,7 @@ const positional = (after) => { const i = args.indexOf(after); for (let j = i + 
 const [cmd, sub] = args
 if (process.env.DOBBY_FAKE_GH_SIGNEDOUT === "1" && cmd !== "--version") fail("You are not logged into any GitHub hosts. To log in, run: gh auth login", cmd === "auth" ? 1 : 4)
 if (process.env.DOBBY_FAKE_GH_OFFLINE === "1" && cmd !== "--version") fail("error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com", 1)
-if (cmd === "--version") { process.stdout.write("gh version 2.0.0 (fake)\n"); done(0, "ok") }
+if (cmd === "--version") { process.stdout.write("gh version 2.50.0 (fake)\n"); done(0, "ok") }
 if (cmd === "auth" && sub === "status") {
   process.stdout.write(`github.com\n  ✓ Logged in to github.com account ${me} (fake)\n  - Active account: true\n${process.env.DOBBY_FAKE_GH_SCOPES ? `  - Token scopes: ${process.env.DOBBY_FAKE_GH_SCOPES}\n` : ""}`); done(0, "ok")
 }

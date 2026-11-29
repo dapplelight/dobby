@@ -14,4 +14,5 @@ Line 1, no heading: the single next action for the owner, with a minute estimate
 "Building today": "• " items, what the agents work on, one line with paused projects.
 Write "• Nothing" under Shipped or Building today when empty. Name every item by what it is. Never a ticket number, PR number or "#123". No budget, usage, dollars or token numbers: the budget line is added after your text.
 Never write money amounts, balances, transactions or any finance data from the owner's apps.
+Write for a person: the answer first, short sentences, everyday words, at most 5 bullets per section, and say what the owner should do next if anything.
 Output only the brief.

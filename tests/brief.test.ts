@@ -41,11 +41,20 @@ function fixture() {
 test("buildBrief: merged and failed land in the right sections, declined is not a failure; empty sections are left out", () => {
   fixture()
   const b = buildBrief(db, facts(), MON)
-  assert.deepEqual(b.shipped.map((i) => i.title), ["Dark mode for reports"])
+  assert.deepEqual(
+    b.shipped.map((i) => i.title),
+    ["Dark mode for reports"],
+  )
   assert.equal(b.shipped[0].pr, PR(405))
-  assert.deepEqual(b.failed.map((i) => `${i.title}: ${i.note}`), ["Login loop on Safari: out of builds"])
+  assert.deepEqual(
+    b.failed.map((i) => `${i.title}: ${i.note}`),
+    ["Login loop on Safari: out of builds"],
+  )
   assert.equal(b.doFirst?.title, "CSV export for reports") // waiting merges first, in ticket order
-  assert.deepEqual(b.forYou.map((i) => i.title), ["Bulk delete", "Login loop on Safari"]) // a failed ticket needs the owner, as `status` says
+  assert.deepEqual(
+    b.forYou.map((i) => i.title),
+    ["Bulk delete", "Login loop on Safari"],
+  ) // a failed ticket needs the owner, as `status` says
   assert.deepEqual(b.building, [{ project: "tally", queued: 2, next: "Recurring reports" }])
   assert.deepEqual(b.paused, ["shopfront paused"])
   assert.ok(!/Shipped 0|haiku|sonnet|opus|\$/i.test(briefMarkdown(b)))
@@ -67,26 +76,38 @@ test("buildBrief: only Mondays add the week; no money in titles", () => {
 test("titles: a path or id fragment never becomes the whole title (the 'work 501' rows)", () => {
   assert.equal(shortTitle("Fix review finding work.ts:501 on tally#12"), "Fix review finding on tally#12")
   assert.equal(shortTitle("Fix review finding src/work.ts:501 on tally#12"), "Fix review finding on tally#12")
-  assert.equal(titleOf("apps/web/501", 9), "Ticket #9")
-  assert.equal(titleOf("501", 9), "Ticket #9")
+  assert.equal(titleOf("apps/web/501", 9), "A ticket") // never a ticket number as a name
+  assert.equal(titleOf("501", 9), "A ticket")
+  assert.equal(titleOf("Sign-in: show the Google button"), "Sign-in: show the Google button") // the whole title, no cut at a colon
 })
 
 test("briefMarkdown: snapshot", () => {
   fixture()
   const md = briefMarkdown(buildBrief(db, facts(), MON))
   const week = md.match(/\d+ PRs opened · \d+ needed changes · \d+ merged/)![0]
-  assert.equal(md, [
-    "## Morning summary · Mon 26 Oct",
-    `**Do first:** tally · CSV export for reports, [PR #412](${PR(412)}), waiting for your merge`,
-    "### Also for you", "- shopfront · Bulk delete, waiting for your merge", "- tally · Login loop on Safari, out of builds",
-    "### Shipped", `- tally · Dark mode for reports, [PR #405](${PR(405)})`,
-    "### Failed", "- tally · Login loop on Safari: out of builds",
-    "### Building today", '- tally: 2 queued, next "Recurring reports"',
-    "### Paused", "- shopfront paused",
-    `### This week\n${week}`,
-    "### Budget", `Week 58%, on pace to hit the 95% stop, where Dobby stops, resets ${md.match(/resets (\w+ [\d:]+)/)![1]} · 5-hour 31%`,
-    "", "-# Sent by Dobby · full list on the dashboard: Activity",
-  ].join("\n"))
+  assert.equal(
+    md,
+    [
+      "## Morning summary · Mon 26 Oct",
+      `**Do first:** tally · CSV export for reports, [PR #412](${PR(412)}), waiting for your merge`,
+      "### Also for you",
+      "- shopfront · Bulk delete, waiting for your merge",
+      "- tally · Login loop on Safari, out of builds",
+      "### Shipped",
+      `- tally · Dark mode for reports, [PR #405](${PR(405)})`,
+      "### Failed",
+      "- tally · Login loop on Safari: out of builds",
+      "### Building today",
+      '- tally: 2 queued, next "Recurring reports"',
+      "### Paused",
+      "- shopfront paused",
+      `### This week\n${week}\ntally: 0% of a week · shipped 1: No goal 1 · No goal 100% · rework 0 of 1 (0%)`, // one line per project: spend, shipped per goal, No goal and rework shares
+      "### Budget",
+      `Week 58%, on pace to hit the 95% stop, where Dobby stops, resets ${md.match(/resets (\w+ [\d:]+)/)![1]} · 5-hour 31%`,
+      "",
+      "-# Sent by Dobby · full list on the dashboard: Activity",
+    ].join("\n"),
+  )
   assert.ok(!/Approve|Decline|buttons/.test(md)) // the buttons stay on the per-ticket pings
   assert.ok(!/<[a-z]|\| ---/.test(md)) // no HTML, no tables
 })
@@ -95,7 +116,8 @@ test("briefParts: over 2,000 characters splits between sections, never inside a 
   fixture()
   const b = buildBrief(db, facts(), MON)
   const item = (n: string) => ({ project: "tally", title: n.repeat(150), note: "waiting" })
-  b.shipped = Array.from({ length: 5 }, () => item("x")); b.forYou = Array.from({ length: 5 }, () => item("y"))
+  b.shipped = Array.from({ length: 5 }, () => item("x"))
+  b.forYou = Array.from({ length: 5 }, () => item("y"))
   const parts = briefParts(b)
   assert.ok(parts.length >= 2 && parts.every((p) => p.length <= 1990), parts.map((p) => p.length).join())
   assert.ok(parts.slice(1).every((p) => p.startsWith("### ")))
@@ -108,7 +130,11 @@ test("sendBrief: archive file, stored json, no model call, rich sections for Dis
   const sent: { text: string; to: any }[] = []
   const runs = () => (db.prepare("SELECT count(*) n FROM runs").get() as { n: number }).n
   const before = runs()
-  const r = await sendBrief(db, { facts: facts(), now: MON, dir, link: "https://dobby.example/" }, (async (text: string, _f: unknown, _b: unknown, to: any) => (sent.push({ text, to }), true)) as never)
+  const r = await sendBrief(
+    db,
+    { facts: facts(), now: MON, dir, link: "https://dobby.example/" },
+    (async (text: string, _f: unknown, _b: unknown, to: any) => (sent.push({ text, to }), true)) as never,
+  )
   const day = istDay(MON)
   assert.equal(readFileSync(`${dir}/briefs/${day}.md`, "utf8"), `${r.markdown}\n`)
   const stored = JSON.parse((db.prepare("SELECT v FROM kv WHERE k=?").get(`brief:json:${day}`) as { v: string }).v)
@@ -123,9 +149,14 @@ test("sendBrief: a send that fails twice is stored as not sent", async () => {
   fresh()
   const orig = global.setTimeout
   ;(global as any).setTimeout = (f: () => void) => orig(f, 0)
-  try { await sendBrief(db, { facts: facts(), now: MON, dir }, (async () => false) as never) } finally { global.setTimeout = orig }
+  try {
+    await sendBrief(db, { facts: facts(), now: MON, dir }, (async () => false) as never)
+  } finally {
+    global.setTimeout = orig
+  }
   const stored = JSON.parse((db.prepare("SELECT v FROM kv WHERE k=?").get(`brief:json:${istDay(MON)}`) as { v: string }).v)
-  assert.equal(stored.sentTo, null); assert.equal(stored.ok, false)
+  assert.equal(stored.sentTo, null)
+  assert.equal(stored.ok, false)
 })
 
 test("discord: Components V2 payload shape", () => {
@@ -136,10 +167,17 @@ test("discord: Components V2 payload shape", () => {
   assert.ok(!("content" in p))
   assert.equal(p.components.length, 1)
   const c = p.components[0]
-  assert.equal(c.type, 17); assert.equal(c.accent_color, 0x3ddc84)
-  assert.deepEqual(c.components.slice(0, 3).map((x: any) => x.type), [10, 14, 10]) // text, divider, text
+  assert.equal(c.type, 17)
+  assert.equal(c.accent_color, 0x3ddc84)
+  assert.deepEqual(
+    c.components.slice(0, 3).map((x: any) => x.type),
+    [10, 14, 10],
+  ) // text, divider, text
   assert.deepEqual(c.components[1], { type: 14, divider: true, spacing: 1 })
-  assert.deepEqual(c.components.filter((x: any) => x.type === 10).map((x: any) => x.content), sections)
+  assert.deepEqual(
+    c.components.filter((x: any) => x.type === 10).map((x: any) => x.content),
+    sections,
+  )
   assert.deepEqual(c.components.at(-1), { type: 1, components: [{ type: 2, style: 5, label: "Open dashboard", url: "https://dobby.example/" }] })
   assert.ok(c.components.length <= 40)
   const noLink = briefPayload({ sections, plain: [] }, false, { as: "x" }) as any
@@ -162,12 +200,19 @@ test("discord: a 400 on the V2 message falls back once to plain Markdown", async
   db.prepare("INSERT INTO kv VALUES ('discord:wh:daily-update', '123/hook')").run()
   const calls: { body: any }[] = []
   const fetcher = (async (_url: string, init: { body: string }) => {
-    const body = JSON.parse(init.body); calls.push({ body })
+    const body = JSON.parse(init.body)
+    calls.push({ body })
     return body.flags & 32768 ? new Response("{}", { status: 400 }) : new Response(JSON.stringify({ id: "m1", channel_id: "c" }), { status: 200 })
   }) as unknown as typeof fetch
   const b = buildBrief(db, facts(), MON)
-  const logs: string[] = []; const log = console.log; console.log = (m: string) => logs.push(m)
-  try { await postBrief(db, { sections: richSections(b), plain: briefParts(b) }, fetcher) } finally { console.log = log }
+  const logs: string[] = []
+  const log = console.log
+  console.log = (m: string) => logs.push(m)
+  try {
+    await postBrief(db, { sections: richSections(b), plain: briefParts(b) }, fetcher)
+  } finally {
+    console.log = log
+  }
   assert.equal(calls.length, 2)
   assert.ok(calls[0].body.flags & 32768)
   assert.ok(!(calls[1].body.flags & 32768))
@@ -179,7 +224,10 @@ test("discord: a 400 on the V2 message falls back once to plain Markdown", async
 
 test("weekLanding: the landing is capped at the stop and says who passes it", async () => {
   const { weekLanding, landingText } = await import("../src/queue-math.ts")
-  const text = (used: number, frac: number) => { const l = weekLanding(used, frac, 95)!; return [l.pct, landingText(l, 95)] }
+  const text = (used: number, frac: number) => {
+    const l = weekLanding(used, frac, 95)!
+    return [l.pct, landingText(l, 95)]
+  }
   assert.deepEqual(text(40, 0.5), [80, "on pace to land at 80% (stop 95%)"])
   assert.deepEqual(text(58, 0.5), [95, "on pace to hit the 95% stop, where Dobby stops"]) // raw 116%
   assert.deepEqual(text(96, 0.7), [96, "your own use alone is on pace to pass the 95% stop"]) // Dobby already stopped

@@ -14,12 +14,13 @@ const { setKv } = await import("../src/discord.ts")
 const { open } = await import("../src/db.ts")
 
 type Call = { method: string; url: string; body: any }
-const stub = (calls: Call[]) => (async (url: string, init?: RequestInit) => {
-  calls.push({ method: init?.method ?? "GET", url: String(url), body: init?.body ? JSON.parse(String(init.body)) : undefined })
-  if (String(url).includes("/oauth2/applications/@me")) return new Response(JSON.stringify({ id: "app42" }))
-  if (String(url).includes("/messages/m1") && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify({ content: "Needs you", components: [{ type: 1 }] }))
-  return new Response(JSON.stringify({ id: "msg1", channel_id: "chan1" }))
-}) as unknown as typeof fetch
+const stub = (calls: Call[]) =>
+  (async (url: string, init?: RequestInit) => {
+    calls.push({ method: init?.method ?? "GET", url: String(url), body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    if (String(url).includes("/oauth2/applications/@me")) return new Response(JSON.stringify({ id: "app42" }))
+    if (String(url).includes("/messages/m1") && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify({ content: "Needs you", components: [{ type: 1 }] }))
+    return new Response(JSON.stringify({ id: "msg1", channel_id: "chan1" }))
+  }) as unknown as typeof fetch
 const tick = () => new Promise((r) => setTimeout(r, 20))
 
 const db = open()
@@ -39,7 +40,10 @@ test("app id comes from the bot token over REST, once", async () => {
 test("app id: a failed first fetch is not cached, the next one connects", async () => {
   resetAppId()
   let n = 0
-  const flaky = (async () => { if (++n === 1) throw new Error("network down"); return new Response(JSON.stringify({ id: "app9" })) }) as unknown as typeof fetch
+  const flaky = (async () => {
+    if (++n === 1) throw new Error("network down")
+    return new Response(JSON.stringify({ id: "app9" }))
+  }) as unknown as typeof fetch
   await assert.rejects(appId("bot", flaky))
   assert.equal(await appId("bot", flaky), "app9")
   resetAppId()
@@ -48,21 +52,37 @@ test("app id: a failed first fetch is not cached, the next one connects", async 
 test("tap: a fast second tap on the same message runs once", async () => {
   const got: any[] = []
   let release = () => {}
-  const feed = makeFeed(db, (o) => new Promise<void>((r) => { got.push(o); release = r }), stub([]))
+  const feed = makeFeed(
+    db,
+    (o) =>
+      new Promise<void>((r) => {
+        got.push(o)
+        release = r
+      }),
+    stub([]),
+  )
   const tap = { customId: "approve 7", messageId: "m1", channelId: "c1", id: "i1", token: "tok", app: "app42", userId: "owner1" }
   const first = feed.tap(tap)
   await feed.tap(tap)
   await tick()
   assert.equal(got.length, 1)
-  release(); await first
-  const third = feed.tap(tap); await tick()
+  release()
+  await first
+  const third = feed.tap(tap)
+  await tick()
   assert.equal(got.length, 2) // free again once the first finished
-  release(); await third
+  release()
+  await third
 })
 
 test("tap: if the message cannot be read, the card is not PATCHed (no wipe) and the result falls back to a new post", async () => {
-  const calls: Call[] = [], got: any[] = []
-  const bad = (async (url: string, init?: RequestInit) => { calls.push({ method: init?.method ?? "GET", url: String(url), body: undefined }); if ((init?.method ?? "GET") === "GET") throw new Error("boom"); return new Response("{}") }) as unknown as typeof fetch
+  const calls: Call[] = [],
+    got: any[] = []
+  const bad = (async (url: string, init?: RequestInit) => {
+    calls.push({ method: init?.method ?? "GET", url: String(url), body: undefined })
+    if ((init?.method ?? "GET") === "GET") throw new Error("boom")
+    return new Response("{}")
+  }) as unknown as typeof fetch
   const feed = makeFeed(db, async (o) => void got.push(o), bad)
   await feed.tap({ customId: "approve 7", messageId: "m2", channelId: "c1", id: "i1", token: "tok", app: "app42", userId: "owner1" })
   await tick()
@@ -71,7 +91,8 @@ test("tap: if the message cannot be read, the card is not PATCHed (no wipe) and 
 })
 
 test("tap: the custom_id reaches the handler, the message is acked in place; a stranger is ignored", async () => {
-  const calls: Call[] = [], got: any[] = []
+  const calls: Call[] = [],
+    got: any[] = []
   const feed = makeFeed(db, async (o) => void got.push(o), stub(calls))
   const tap = { customId: "approve 7", messageId: "m1", channelId: "c1", id: "i1", token: "tok", app: "app42" }
   await feed.tap({ ...tap, userId: "stranger" })
@@ -96,7 +117,10 @@ test("messages: owner in #assistant asks, owner in a ticket thread talks, anyone
   feed.message({ text: "go", channelId: "th1", threadId: "discord:g:c-x:th1", userId: "stranger" })
   feed.message({ text: "hi", channelId: "c-other", threadId: "discord:g:c-other", userId: "owner1" })
   await tick()
-  assert.deepEqual(got, [{ kind: "ask", text: "what's on today?" }, { kind: "brain", thread: "th1", text: "go" }])
+  assert.deepEqual(got, [
+    { kind: "ask", text: "what's on today?" },
+    { kind: "brain", thread: "th1", text: "go" },
+  ])
 })
 
 test("messages: a mention in #assistant arrives with the channel Discord reports and still asks", async () => {
@@ -117,10 +141,14 @@ test("reactions: the owner's thumbs on an idea channel only", () => {
 })
 
 test("restart loop: restarts after each run, backs off short ones, waits 10 min on 4014", async () => {
-  const log: string[] = [], naps: number[] = []
+  const log: string[] = [],
+    naps: number[] = []
   let n = 0
   await runForever(async () => (++n === 3 ? { error: "Error [DisallowedIntents]: Privileged intent provided is not enabled" } : {}), {
-    durationMs: 100, log: (m) => log.push(m), sleep: async (ms) => void naps.push(ms), stop: () => n >= 4,
+    durationMs: 100,
+    log: (m) => log.push(m),
+    sleep: async (ms) => void naps.push(ms),
+    stop: () => n >= 4,
   })
   assert.equal(n, 4)
   assert.equal(log.filter((m) => /restarting/.test(m)).length, 2)

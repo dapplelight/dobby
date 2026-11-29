@@ -11,9 +11,13 @@ const spec: Spec = { exec: ["/usr/bin/node", "--no-warnings", "/opt/my foreman/s
 test("start: refuses without a config file, runs with one", () => {
   const was = process.env.DOBBY_CONFIG
   process.env.DOBBY_CONFIG = `${dir}/nope.json`
-  assert.throws(() => requireConfig(), /dobby migrate/)
+  // init stopping early writes no config: the message says what init needs and to run it again, not "migrate first"
+  assert.throws(() => requireConfig(), /dobby init.*passes? its install and test.*run `dobby init` again/)
   process.env.DOBBY_CONFIG = `${dir}/yes.json`
-  assert.throws(() => requireConfig(), /dobby migrate/)
+  assert.throws(
+    () => requireConfig(),
+    (e: Error) => !/migrate first/.test(e.message) && /dobby migrate/.test(e.message),
+  )
   writeFileSync(`${dir}/yes.json`, "{}")
   requireConfig()
   was === undefined ? delete process.env.DOBBY_CONFIG : (process.env.DOBBY_CONFIG = was)
@@ -39,25 +43,39 @@ test("Linux: unit text quotes every word, systemctl --user argument arrays", () 
   assert.match(p.text, /^ExecStart="\/usr\/bin\/node" "--no-warnings" "\/opt\/my foreman\/src\/cli\.ts" "start"$/m)
   assert.match(p.text, /^Restart=always$/m)
   assert.match(p.text, /^WantedBy=default\.target$/m)
-  assert.deepEqual(p.install.map((s) => s.args), [["--user", "daemon-reload"], ["--user", "enable", "dobby.service"], ["--user", "restart", "dobby.service"], ["enable-linger"]])
-  assert.deepEqual(p.uninstall.map((s) => s.args), [["--user", "disable", "--now", "dobby.service"]])
+  assert.deepEqual(
+    p.install.map((s) => s.args),
+    [["--user", "daemon-reload"], ["--user", "enable", "dobby.service"], ["--user", "restart", "dobby.service"], ["enable-linger"]],
+  )
+  assert.deepEqual(
+    p.uninstall.map((s) => s.args),
+    [["--user", "disable", "--now", "dobby.service"]],
+  )
   assert.throws(() => plan("win32", spec), /not available on win32/)
 })
 
 test("macOS install refuses while the owner's tick or telegram job is loaded, and names the bootout commands", () => {
   const p = plan("darwin", spec)
   const calls: string[] = []
-  mkdirSync(dirname(p.file), { recursive: true }); writeFileSync(p.conflictFiles[0], "x") // the owner's tick plist is under this HOME
+  mkdirSync(dirname(p.file), { recursive: true })
+  writeFileSync(p.conflictFiles[0], "x") // the owner's tick plist is under this HOME
   const loaded = new Set(["gui/501/com.dobby.tick"])
-  const run: Run = (cmd, args) => { calls.push([cmd, ...args].join(" ")); return { ok: args[0] !== "print" || loaded.has(args[1]), out: "" } }
+  const run: Run = (cmd, args) => {
+    calls.push([cmd, ...args].join(" "))
+    return { ok: args[0] !== "print" || loaded.has(args[1]), out: "" }
+  }
   assert.throws(() => service("install", false, p, run, () => {}), /launchctl bootout gui\/501\/com\.dobby\.tick/)
   assert.equal(existsSync(p.file), false)
-  assert.equal(calls.some((c) => c.includes("bootstrap")), false)
+  assert.equal(
+    calls.some((c) => c.includes("bootstrap")),
+    false,
+  )
   loaded.clear()
   rmSync(p.conflictFiles[0])
   loaded.add("gui/501/com.dobby.tick") // loaded, but no plist under this HOME: another install's job, not ours to name or stop
   service("install", false, p, run, () => {})
-  rmSync(p.file); calls.length = 0
+  rmSync(p.file)
+  calls.length = 0
   service("install", false, p, run, () => {})
   assert.equal(calls.at(-1), `launchctl bootstrap gui/501 ${p.file}`)
 })
@@ -74,7 +92,11 @@ test("macOS install also refuses while the owner's plists are still in LaunchAge
 test("service: --dry prints the file and commands and runs nothing; install writes and runs; uninstall removes", () => {
   const p = plan("linux", spec)
   const calls: string[] = []
-  const run: Run = (cmd, args) => { if (args[1] === "is-active") return { ok: false, out: "" }; calls.push([cmd, ...args].join(" ")); return { ok: true, out: "" } } // the jobs are not running
+  const run: Run = (cmd, args) => {
+    if (args[1] === "is-active") return { ok: false, out: "" }
+    calls.push([cmd, ...args].join(" "))
+    return { ok: true, out: "" }
+  } // the jobs are not running
   const out: string[] = []
   service("install", true, p, run, (s) => out.push(s))
   assert.deepEqual(calls, [])
@@ -86,15 +108,29 @@ test("service: --dry prints the file and commands and runs nothing; install writ
   service("uninstall", false, p, run, () => {})
   assert.equal(existsSync(p.file), false)
   assert.throws(() => service("nope", false, p, run, () => {}), /usage/)
-  assert.throws(() => service("install", false, p, () => ({ ok: false, out: "boom" }), () => {}), /boom/)
+  assert.throws(
+    () =>
+      service(
+        "install",
+        false,
+        p,
+        () => ({ ok: false, out: "boom" }),
+        () => {},
+      ),
+    /boom/,
+  )
 })
 
 test("start refuses beside the owner's jobs or the service; the service itself only minds the owner's jobs", () => {
   const loaded = new Set<string>()
   const run: Run = (_c, args) => ({ ok: loaded.has(args.at(-1)!) || loaded.has(args[1]), out: "" })
   const h = mkdtempSync(`${tmpdir()}/dobby-sc-`)
-  mkdirSync(`${h}/Library/LaunchAgents`, { recursive: true }); mkdirSync(`${h}/.config/systemd/user`, { recursive: true })
-  for (const n of ["tick", "listener", "telegram", "service"]) { writeFileSync(`${h}/Library/LaunchAgents/com.dobby.${n}.plist`, "x"); writeFileSync(`${h}/.config/systemd/user/dobby-${n}.service`, "x") }
+  mkdirSync(`${h}/Library/LaunchAgents`, { recursive: true })
+  mkdirSync(`${h}/.config/systemd/user`, { recursive: true })
+  for (const n of ["tick", "listener", "telegram", "service"]) {
+    writeFileSync(`${h}/Library/LaunchAgents/com.dobby.${n}.plist`, "x")
+    writeFileSync(`${h}/.config/systemd/user/dobby-${n}.service`, "x")
+  }
   writeFileSync(`${h}/.config/systemd/user/dobby.service`, "x")
   const startConflicts = (os: NodeJS.Platform, uid: number, r: Run, svc: boolean) => startConflictsAt(os, uid, r, svc, h)
   assert.deepEqual(startConflicts("darwin", 501, run, false), [])
@@ -112,16 +148,20 @@ test("start refuses beside the owner's jobs or the service; the service itself o
   loaded.clear()
   loaded.add("gui/501/com.dobby.telegram")
   assert.match(startConflicts("darwin", 501, run, false)[0], /telegram is loaded/)
-  loaded.clear(); loaded.add("gui/501/com.dobby.listener")
+  loaded.clear()
+  loaded.add("gui/501/com.dobby.listener")
   assert.match(startConflicts("darwin", 501, run, false)[0], /listener is loaded/)
   loaded.add("gui/501/com.dobby.telegram") // an install from before the rename
   assert.match(startConflicts("darwin", 501, run, false).join(), /com\.dobby\.telegram is loaded/)
-  loaded.clear(); loaded.add("gui/501/com.dobby.service")
+  loaded.clear()
+  loaded.add("gui/501/com.dobby.service")
   assert.equal(startConflicts("darwin", 501, run, false).length, 1)
   assert.equal(startConflicts("darwin", 501, run, true).length, 0) // the service is itself
-  loaded.clear(); loaded.add("dobby.service")
+  loaded.clear()
+  loaded.add("dobby.service")
   assert.equal(startConflicts("linux", 1000, run, false).length, 1)
   assert.equal(startConflicts("linux", 1000, run, true).length, 0)
-  loaded.clear(); loaded.add("dobby-tick.service") // the background jobs run a queue loop too
+  loaded.clear()
+  loaded.add("dobby-tick.service") // the background jobs run a queue loop too
   assert.match(startConflicts("linux", 1000, run, true)[0], /dobby-tick.service is running \(dobby jobs uninstall\)/)
 })

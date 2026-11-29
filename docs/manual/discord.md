@@ -34,7 +34,7 @@ To add it later:
    dobby jobs install
    ```
 
-Prefer Slack? See [Use Slack (beta)](slack.md).
+Prefer Slack or Telegram? See [Use Slack (beta)](slack.md) or [Use Telegram (beta)](telegram.md).
 
 Dobby reads Discord through the Chat SDK. If the listener misbehaves, set `discord.listener` to `"legacy"` in your config to go back to the previous gateway code (kept for one release).
 

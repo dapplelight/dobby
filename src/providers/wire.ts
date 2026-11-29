@@ -15,14 +15,23 @@ import { explain, planRouting, validateTable, type Health, type RoleSpec } from 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
 function kvJson(db: DB, k: string): unknown {
   const v = (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-  try { return v === undefined ? undefined : JSON.parse(v) } catch { return undefined }
+  try {
+    return v === undefined ? undefined : JSON.parse(v)
+  } catch {
+    return undefined
+  }
 }
 const kvPut = (db: DB, k: string, v: unknown) => void db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, JSON.stringify(v))
 
 export function loadPool(db: DB, provider: string): PoolState | null {
   const s = kvJson(db, `providers:pool:${provider}`)
-  const ok = isObj(s) && s.provider === provider && Array.isArray(s.creds) && typeof s.cursor === "number" && isObj(s.modelCool)
-    && s.creds.every((c) => isObj(c) && typeof c.ref === "string" && typeof c.uses === "number" && typeof c.coolUntil === "number")
+  const ok =
+    isObj(s) &&
+    s.provider === provider &&
+    Array.isArray(s.creds) &&
+    typeof s.cursor === "number" &&
+    isObj(s.modelCool) &&
+    s.creds.every((c) => isObj(c) && typeof c.ref === "string" && typeof c.uses === "number" && typeof c.coolUntil === "number")
   if (!ok) return null
   // A bad cooldown entry or strategy is dropped (entry gone, strategy back to the default), not trusted.
   const modelCool = Object.fromEntries(Object.entries(s.modelCool as Record<string, unknown>).filter(([, v]) => typeof v === "number" && Number.isFinite(v)))
@@ -43,7 +52,11 @@ export function kvCatalog(db: DB): CatalogStore {
 }
 
 // ---- real runner: argument arrays only (no shell), a timeout on every call ----------------------
-export interface Runner { which: Which; probe: Probe; runStatus: RunStatus }
+export interface Runner {
+  which: Which
+  probe: Probe
+  runStatus: RunStatus
+}
 export function runner(ms = { which: 5_000, status: 10_000, probe: 2_000 }): Runner {
   return {
     which: async (bin) => {
@@ -51,14 +64,20 @@ export function runner(ms = { which: 5_000, status: 10_000, probe: 2_000 }): Run
       return r.ok ? r.out.trim().split(/\r?\n/)[0] || null : null
     },
     // timeout, missing binary (spawn error) or a signal kill (no exit code) say nothing about sign-in: "unknown"
-    runStatus: (bin, argv) => new Promise((done) => {
-      try {
-        execFile(bin, argv, { timeout: ms.status, killSignal: "SIGKILL" }, (e) =>
-          done(!e ? 0 : e.killed || e.signal || typeof e.code !== "number" ? "unknown" : e.code))
-      } catch { done("unknown") }
-    }),
+    runStatus: (bin, argv) =>
+      new Promise((done) => {
+        try {
+          execFile(bin, argv, { timeout: ms.status, killSignal: "SIGKILL" }, (e) => done(!e ? 0 : e.killed || e.signal || typeof e.code !== "number" ? "unknown" : e.code))
+        } catch {
+          done("unknown")
+        }
+      }),
     probe: async (url) => {
-      try { return (await fetch(url, { signal: AbortSignal.timeout(ms.probe) })).ok } catch { return false }
+      try {
+        return (await fetch(url, { signal: AbortSignal.timeout(ms.probe) })).ok
+      } catch {
+        return false
+      }
     },
   }
 }
@@ -78,13 +97,20 @@ export const DOBBY_ROLES: Record<string, RoleSpec> = {
   onboarder: { kind: "text" },
   "chief-of-staff": { kind: "text", ownerData: true },
   "front-desk": { kind: "text", ownerData: true },
-  scout: { kind: "text" },
+  coach: { kind: "text" },
+  scout: { kind: "text" }, // the old role name
   "safety-classifier": { kind: "text" }, // yes/no on a ticket text + file list (src/safety.ts): cheap tier, no owner data
   brainstorm: { kind: "text", ownerData: true },
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------
-export interface Deps { env: Record<string, string | undefined>; run: Runner; fetch: Fetch; cfg?: ProvidersConfig; now?: number }
+export interface Deps {
+  env: Record<string, string | undefined>
+  run: Runner
+  fetch: Fetch
+  cfg?: ProvidersConfig
+  now?: number
+}
 
 /** `dobby providers detect|models|explain`. Prints env var NAMES, never their values. */
 export async function providersCmd(db: DB, args: string[], d: Deps): Promise<string> {
@@ -101,9 +127,12 @@ export async function providersCmd(db: DB, args: string[], d: Deps): Promise<str
 function detectText(f: Detected): string {
   const yn = (v: boolean | "unknown") => (v === "unknown" ? "unknown" : v ? "yes" : "no")
   return [
-    "harnesses (agent CLIs):", ...(f.harnesses.length ? f.harnesses.map((h) => `  ${h.id}  ${h.path}  signed in: ${yn(h.loggedIn)}`) : ["  none found"]),
-    "API keys (env var names only):", ...(f.apiKeys.length ? f.apiKeys.map((k) => `  ${k.provider}  ${k.envVar}`) : ["  none set"]),
-    "local servers:", ...(f.local.length ? f.local.map((l) => `  ${l.provider}  ${l.baseUrl}`) : ["  none answering"]),
+    "harnesses (agent CLIs):",
+    ...(f.harnesses.length ? f.harnesses.map((h) => `  ${h.id}  ${h.path}  signed in: ${yn(h.loggedIn)}`) : ["  none found"]),
+    "API keys (env var names only):",
+    ...(f.apiKeys.length ? f.apiKeys.map((k) => `  ${k.provider}  ${k.envVar}`) : ["  none set"]),
+    "local servers:",
+    ...(f.local.length ? f.local.map((l) => `  ${l.provider}  ${l.baseUrl}`) : ["  none answering"]),
   ].join("\n")
 }
 
@@ -125,7 +154,8 @@ async function modelsText(db: DB, f: Detected, cfg: ProvidersConfig, d: Deps, no
 
 /** The live routing: planned table + the owner's overrides (dropped when they break a limit), and health from the key pools. */
 export function routingState(db: DB, f: Detected, cfg: ProvidersConfig, now: number) {
-  const roster = rosterFrom(cfg), policy = policyFrom(cfg)
+  const roster = rosterFrom(cfg),
+    policy = policyFrom(cfg)
   const planned = planRouting(f, roster, DOBBY_ROLES, policy)
   const pinned = applyOverrides(planned.table, cfg)
   const problems = validateTable(pinned, roster, policy, DOBBY_ROLES)

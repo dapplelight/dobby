@@ -4,7 +4,7 @@
 // when a worker claims a ticket. PRs say "Closes #<issue>", so GitHub links them to the card.
 // The board needs the gh token's `project` scope (owner runs `gh auth refresh -s project` once); until then only issues sync.
 import { repoSlug } from "./savings.ts"
-import type { DB } from "./db.ts"
+import { kvGet as kv, kvSet as setKv, type DB } from "./db.ts"
 import { run as realRun, type Run } from "./graphs/review.ts"
 import { config } from "./config.ts"
 import { loadProjects } from "./lib.ts"
@@ -12,33 +12,62 @@ import { fetchMilestones } from "./milestones.ts"
 import { isPublic } from "./privacy.ts"
 import { redact } from "./notify.ts"
 
-export const STAGES = ["Backlog", "Ready", "Building", "In review", "Shipped", "Failed", "Declined"] as const
-const STAGE_OF: Record<string, (typeof STAGES)[number]> = { backlog: "Backlog", ready: "Ready", running: "Building", fixing: "In review", approval: "In review", shipped: "Shipped", failed: "Failed", declined: "Declined", split: "Declined" }
+const STAGES = ["Backlog", "Ready", "Building", "In review", "Shipped", "Failed", "Declined"] as const
+const STAGE_OF: Record<string, (typeof STAGES)[number]> = {
+  backlog: "Backlog",
+  ready: "Ready",
+  running: "Building",
+  fixing: "In review",
+  approval: "In review",
+  shipped: "Shipped",
+  failed: "Failed",
+  declined: "Declined",
+  split: "Declined",
+}
 export const stageOf = (status: string) => STAGE_OF[status] ?? "Backlog"
 const CLOSED = new Set(["Shipped", "Declined"])
 const PER_SYNC = 25 // new issues per sync; GitHub limits content creation, the backlog fills over a few ticks
 
-const kv = (db: DB, k: string) => (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
-const setKv = (db: DB, k: string, v: string) => db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, v)
 export const noIssueKey = (id: number) => `gh:noissue:${id}`
 /** The repo a new ticket of `project` would be filed on as an issue, or null (issues off, no GitHub repo, or a public repo without github.mirrorPublic). */
 export function issueRepo(project: string, run: Run = realRun) {
-  const p = loadProjects()[project], r = p && repoOf(p.repo, run)
+  const p = loadProjects()[project],
+    r = p && repoOf(p.repo, run)
   return r && config().board?.issues !== false && (config().github.mirrorPublic || !isPublic(r)) ? r : null
 }
-const json = (out: string) => { try { return JSON.parse(out) } catch { return null } }
+const json = (out: string) => {
+  try {
+    return JSON.parse(out)
+  } catch {
+    return null
+  }
+}
 
 type Board = { owner: string; id: string; number: number; url: string; field: string; options: Record<string, string> }
 
 /** An app's board, created once where its repo lives: a project with a single-select "Stage" field. null when the token lacks the project scope. */
-export function board(db: DB, app: string, repo: string, run: Run = realRun): Board | null {
+function board(db: DB, app: string, repo: string, run: Run = realRun): Board | null {
   const saved = kv(db, `gh:board:${app}`)
   if (saved) return JSON.parse(saved)
   const owner = repo.split("/")[0]
   const made = run("gh", ["project", "create", "--owner", owner, "--title", app, "--format", "json"])
   const p = made.ok && json(made.out)
   if (!p?.id) return null
-  const f = run("gh", ["project", "field-create", String(p.number), "--owner", owner, "--name", "Stage", "--data-type", "SINGLE_SELECT", "--single-select-options", STAGES.join(","), "--format", "json"])
+  const f = run("gh", [
+    "project",
+    "field-create",
+    String(p.number),
+    "--owner",
+    owner,
+    "--name",
+    "Stage",
+    "--data-type",
+    "SINGLE_SELECT",
+    "--single-select-options",
+    STAGES.join(","),
+    "--format",
+    "json",
+  ])
   const field = f.ok && json(f.out)
   if (!field?.id) return null
   const b: Board = { owner, id: p.id, number: p.number, url: p.url, field: field.id, options: Object.fromEntries((field.options ?? []).map((o: { name: string; id: string }) => [o.name, o.id])) }
@@ -56,12 +85,22 @@ export function syncBoard(db: DB, o: { only?: number; run?: Run } = {}): string[
   const run = o.run ?? realRun
   const log: string[] = []
   const repos: Record<string, string> = {}
-  for (const p of Object.values(loadProjects())) { const r = repoOf(p.repo, run); if (r && (config().github.mirrorPublic || !isPublic(r))) repos[p.name] = r } // a public repo's backlog stays private unless github.mirrorPublic
+  for (const p of Object.values(loadProjects())) {
+    const r = repoOf(p.repo, run)
+    if (r && (config().github.mirrorPublic || !isPublic(r))) repos[p.name] = r
+  } // a public repo's backlog stays private unless github.mirrorPublic
   // goals: the repo's open milestones, read by syncGoals each tick; a failed read keeps the last list
-  if (!o.only) for (const [app, repo] of Object.entries(repos)) { const ms = fetchMilestones(repo, run); if (ms) setKv(db, `gh:ms:${app}`, JSON.stringify(ms)) }
+  if (!o.only)
+    for (const [app, repo] of Object.entries(repos)) {
+      const ms = fetchMilestones(repo, run)
+      if (ms) setKv(db, `gh:ms:${app}`, JSON.stringify(ms))
+    }
   const boards: Record<string, Board | null> = {}
-  const rows = db.prepare(`SELECT t.id, t.project, t.title, t.done_when, t.status, g.milestone FROM tickets t LEFT JOIN goals g ON g.id=t.goal WHERE ${o.only ? "t.id=?" : "1"} ORDER BY t.priority DESC, t.id`).all(...(o.only ? [o.only] : [])) as { id: number; project: string; title: string; done_when: string | null; status: string; milestone: number | null }[]
-  let created = 0, moved = 0
+  const rows = db
+    .prepare(`SELECT t.id, t.project, t.title, t.done_when, t.status, g.milestone FROM tickets t LEFT JOIN goals g ON g.id=t.goal WHERE ${o.only ? "t.id=?" : "1"} ORDER BY t.priority DESC, t.id`)
+    .all(...(o.only ? [o.only] : [])) as { id: number; project: string; title: string; done_when: string | null; status: string; milestone: number | null }[]
+  let created = 0,
+    moved = 0
   for (const t of rows) {
     const repo = repos[t.project]
     if (!repo) continue
@@ -71,8 +110,20 @@ export function syncBoard(db: DB, o: { only?: number; run?: Run } = {}): string[
     if (!url) {
       if (CLOSED.has(stage) || created >= PER_SYNC) continue // history and overflow stay off the board
       if (config().board?.issues === false || kv(db, noIssueKey(t.id))) continue // the owner turned issues off, everywhere or for this ticket
-      const c = run("gh", ["issue", "create", "--repo", repo, "--title", redact(t.title.slice(0, 250)), "--body", redact(`${(t.done_when ?? "").slice(0, 60_000)}\n\n—\nDobby ticket #${t.id}. Dobby keeps this issue in sync; edits here are not read back.`)])
-      if (!c.ok) { log.push(`board: #${t.id} issue failed: ${c.out.slice(0, 120)}`); continue }
+      const c = run("gh", [
+        "issue",
+        "create",
+        "--repo",
+        repo,
+        "--title",
+        redact(t.title.slice(0, 250)),
+        "--body",
+        redact(`${(t.done_when ?? "").slice(0, 60_000)}\n\n—\nDobby ticket #${t.id}. Dobby keeps this issue in sync; edits here are not read back.`),
+      ])
+      if (!c.ok) {
+        log.push(`board: #${t.id} issue failed: ${c.out.slice(0, 120)}`)
+        continue
+      }
       url = c.out.trim().split("\n").pop()!
       setKv(db, `gh:issue:${t.id}`, url)
       created++
@@ -80,7 +131,7 @@ export function syncBoard(db: DB, o: { only?: number; run?: Run } = {}): string[
     // the issue sits in its goal's milestone (a few per sync, like new issues)
     if (t.milestone && kv(db, `gh:ms-of:${t.id}`) !== String(t.milestone) && moved < PER_SYNC) {
       const n = url.match(/\/issues\/(\d+)/)?.[1]
-      if (n && run("gh", ["api", "-X", "PATCH", `repos/${repo}/issues/${n}`, "-F", `milestone=${t.milestone}`]).ok) setKv(db, `gh:ms-of:${t.id}`, String(t.milestone)), moved++
+      if (n && run("gh", ["api", "-X", "PATCH", `repos/${repo}/issues/${n}`, "-F", `milestone=${t.milestone}`]).ok) (setKv(db, `gh:ms-of:${t.id}`, String(t.milestone)), moved++)
     }
     const last = kv(db, `gh:stage:${t.id}`)
     if (last === stage && (!b || kv(db, `gh:item:${t.id}`))) continue

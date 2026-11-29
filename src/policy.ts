@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { config } from "./config.ts"
 
 export type Kind = "ticket-text" | "changed-path" | "command" | "deploy"
-export type Action = "deny" | "ask" | "allow"
+type Action = "deny" | "ask" | "allow"
 // projects: the rule applies only to these projects (absent = every project, and also when the caller does not know the project).
 // titleOnly: the pattern is tested on the ticket title alone when the caller gives one (soft words in done_when are prose, not intent).
 export type Rule = { id: string; applies: Kind; match: string; action: Action; why: string; projects?: string[]; titleOnly?: boolean }
@@ -18,26 +18,65 @@ export type Rule = { id: string; applies: Kind; match: string; action: Action; w
 export type Ctx = { project?: string; title?: string; ownerWords?: boolean }
 export type Decision = { action: Action; rule: string; why: string; matches: Rule[] }
 
-export const KINDS: Kind[] = ["ticket-text", "changed-path", "command", "deploy"]
+const KINDS: Kind[] = ["ticket-text", "changed-path", "command", "deploy"]
 const ACTIONS: Action[] = ["deny", "ask", "allow"]
 
 export const DEFAULT_RULES: Rule[] = [
   // Ticket title + done_when. deny = never up to a model (the old OWNER_HARD); ask = the old OWNER_ONLY word list.
   { id: "owner-marker", applies: "ticket-text", match: "^owner:", action: "deny", why: "an explicit Owner: ticket" },
-  { id: "client-name", applies: "ticket-text", projects: config().clientProjects, match: config().clientNames.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") || "(?!)", action: "deny", why: "a real client: client invites, code and deploys are never agent work (owner, 16 Oct)" },
+  {
+    id: "client-name",
+    applies: "ticket-text",
+    projects: config().clientProjects,
+    match:
+      config()
+        .clientNames.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join("|") || "(?!)",
+    action: "deny",
+    why: "a real client: client invites, code and deploys are never agent work (owner, 16 Oct)",
+  },
   { id: "ship", applies: "ticket-text", titleOnly: true, match: "deploy|migrat|production|release", action: "ask", why: "deploys, production migrations and releases are the owner's" },
   { id: "play-release", applies: "ticket-text", match: "play console", action: "ask", why: "Play Console and Play releases are the owner's" },
   { id: "secrets", applies: "ticket-text", match: "secret|token", action: "ask", why: "secrets, keys and login tokens are the owner's" },
   { id: "payments", applies: "ticket-text", match: "payment", action: "ask", why: "payments stay with the owner" },
   { id: "real-financial-data", applies: "ticket-text", match: "real financ\\w* data", action: "ask", why: "real financial data is private" },
-  { id: "client-invite", applies: "ticket-text", projects: config().clientProjects, match: "client|couple|rsvp", action: "ask", why: "may be a paying client's wedding invite (client guard)" },
+  {
+    id: "client-invite",
+    applies: "ticket-text",
+    projects: config().clientProjects,
+    match: ["client", ...config().clientWords.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))].join("|"),
+    action: "ask",
+    why: "may be a paying client's work (client guard)",
+  },
   // Changed file paths (the old ALWAYS_BIG). Markdown never counts, whatever its name says (docs/android/sort-payments.md was flagged).
   // Second branch (audit 20 Oct, item 5): what agents read as instructions or what enforces their limits, markdown included:
   // role prompts, skills, project rules, bin/ (the guard hook), agent rules and settings, the ticket/review graphs, lib, front desk,
   // Scout, messaging (notify, discord), the CLI, the secrets scan, merge and this file.
-  { id: "sensitive-path", applies: "changed-path", match: "^(?:(?![\\s\\S]*\\.(?-i:mdx?)$)[\\s\\S]*(migrat|drizzle|\\.sql$|wrangler\\.(toml|jsonc?)$|\\.env|auth|billing|payment|eas\\.json|app\\.json$|(^|/)policy\\.json$|(^|/)src/policy\\.ts$)|(?:roles/|skills/|projects/|bin/|agent-rules\\.md$|(?:^|/)agent-rules/|agent-settings\\.json$|src/graphs/(?:ticket|review)\\.ts$|src/(?:lib|frontdesk|scout|policy|notify|discord|cli|scan|merge)\\.ts$))", action: "ask", why: "schema, deploy config, secrets, auth or payments, or agent prompts, rules and guards: big merge, Opus review" },
+  {
+    id: "sensitive-path",
+    applies: "changed-path",
+    match: "^(?![\\s\\S]*\\.(?-i:mdx?)$)[\\s\\S]*(migrat|drizzle|\\.sql$|wrangler\\.(toml|jsonc?)$|\\.env|auth|billing|payment|eas\\.json|app\\.json$)",
+    action: "ask",
+    why: "schema, deploy config, secrets, auth or payments: big merge, Opus review",
+  },
+  // Tier 2 (review.riskTiers): the same big merge, but with riskTiers on the review is Sonnet, not Opus. The two patterns together are the old single one, so decide() is unchanged.
+  {
+    id: "agent-path",
+    applies: "changed-path",
+    match:
+      "^(?:[\\s\\S]*(?:^|/)(?:policy\\.json|src/policy\\.ts)$|(?:roles/|skills/|projects/|bin/|agent-rules\\.md$|(?:^|/)agent-rules/|agent-settings\\.json$|src/graphs/(?:ticket|review)\\.ts$|src/(?:lib|frontdesk|scout|policy|notify|discord|cli|scan|merge)\\.ts$))",
+    action: "ask",
+    why: "agent prompts, rules and guards: big merge, Opus review (Sonnet with review.riskTiers)",
+  },
   // Migration SQL at deploy time (comments stripped by the caller).
-  { id: "data-migration", applies: "deploy", match: "\\b(update|insert|delete|truncate|merge)\\b|\\balter\\s+table\\b[^;]*\\b(drop|rename)\\b|\\balter\\s+column\\b[^;]*\\btype\\b|\\b(modify|change)\\s+column\\b|\\bdrop\\s+(?:if\\s+exists\\s+)?(table|column|index|view|materialized\\s+view|schema|database|sequence|type|trigger|function)\\b|\\bcreate\\s+(?:\\w+\\s+)*table\\b[^;]*\\bas\\s+(select|with)\\b|\\breplace\\s+into\\b", action: "ask", why: "the migration changes existing data: the owner runs it" },
+  {
+    id: "data-migration",
+    applies: "deploy",
+    match:
+      "\\b(update|insert|delete|truncate|merge)\\b|\\balter\\s+table\\b[^;]*\\b(drop|rename)\\b|\\balter\\s+column\\b[^;]*\\btype\\b|\\b(modify|change)\\s+column\\b|\\bdrop\\s+(?:if\\s+exists\\s+)?(table|column|index|view|materialized\\s+view|schema|database|sequence|type|trigger|function)\\b|\\bcreate\\s+(?:\\w+\\s+)*table\\b[^;]*\\bas\\s+(select|with)\\b|\\breplace\\s+into\\b",
+    action: "ask",
+    why: "the migration changes existing data: the owner runs it",
+  },
   // Shell commands: mirrors BUILDER_DENY in ticket.ts (that list is what claude enforces).
   { id: "push", applies: "command", match: "^git push\\b", action: "deny", why: "agents never push; ship does" },
   { id: "checkout-main", applies: "command", match: "^git checkout main\\b", action: "deny", why: "agents stay on their ticket branch" },
@@ -76,7 +115,7 @@ export function loadRules(path = fileURLToPath(new URL("../policy.json", import.
 }
 
 const loaded = loadRules()
-export const POLICY_ERROR = loaded.error
+const POLICY_ERROR = loaded.error
 if (POLICY_ERROR && !process.env.NODE_TEST_CONTEXT) console.error(`policy: ${POLICY_ERROR}`)
 export const RULES = loaded.rules
 const compiled = new Map<string, RegExp>()
@@ -87,7 +126,13 @@ const re = (src: string) => compiled.get(src) ?? compiled.set(src, new RegExp(sr
  * ctx (ticket-text callers): the ticket's project scopes rules with `projects`; its title is what `titleOnly` rules read.
  */
 export function decide(kind: Kind, text: string, rules: Rule[] = RULES, ctx: Ctx = {}): Decision {
-  const matches = rules.filter((r) => r.applies === kind && (!r.projects || !ctx.project || r.projects.includes(ctx.project)) && !(ctx.ownerWords === false && SOFT.includes(r.id)) && re(r.match).test(r.titleOnly && ctx.title !== undefined ? ctx.title : text))
+  const matches = rules.filter(
+    (r) =>
+      r.applies === kind &&
+      (!r.projects || !ctx.project || r.projects.includes(ctx.project)) &&
+      !(ctx.ownerWords === false && SOFT.includes(r.id)) &&
+      re(r.match).test(r.titleOnly && ctx.title !== undefined ? ctx.title : text),
+  )
   for (const action of ACTIONS) {
     const r = matches.find((m) => m.action === action)
     if (r) return { action, rule: r.id, why: r.why, matches }

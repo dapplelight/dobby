@@ -7,8 +7,8 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 /* TODO(signet rename): these become @dapplelight/signet-tokens once Signet publishes under @dapplelight. */
-@import "@nimit9/signet-tokens/editorial.css";
-@import "@nimit9/signet-tokens/base.css";
+@import "@dapplelight/signet-tokens/editorial.css";
+@import "@dapplelight/signet-tokens/base.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 
@@ -142,13 +142,13 @@ code {
   min-height: 2.75rem;
 }
 .sd-mark {
-  width: 1.375rem;
-  height: 1.375rem;
+  width: 1.25rem;
+  height: 1.25rem;
   color: var(--primary);
   flex-shrink: 0;
 }
 .sd-wordmark {
-  font-size: 1.25rem;
+  font-size: 1.1875rem;
   font-weight: 600;
   letter-spacing: -0.035em;
   line-height: 1;
@@ -156,7 +156,6 @@ code {
 .sd-badge {
   font-size: var(--text-label);
   font-weight: 500;
-  letter-spacing: 0.01em;
   line-height: 1;
   padding: 0.25rem 0.5rem;
   border-radius: var(--radius-full);
@@ -179,7 +178,9 @@ code {
   color: var(--text-secondary);
   text-decoration: none;
   box-shadow: inset 0 -1.5px 0 transparent;
-  transition: color var(--transition-fast), box-shadow var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 .sd-tabs a:hover {
   color: var(--text-primary);

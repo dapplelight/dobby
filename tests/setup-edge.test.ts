@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { test } from "node:test"
-import { basics } from "../src/checks.ts"
+import { basics, sameZone } from "../src/checks.ts"
 import { intentHint } from "../src/discord.ts"
 import { readSecrets, setSecret } from "../src/notify.ts"
 import { discordHint, machineId, networkFs, readPrivate, repoMarkers } from "../src/setup-edge.ts"
@@ -12,10 +12,14 @@ import { installPlan, rtkOk } from "../src/tools.ts"
 const tmp = () => mkdtempSync(`${tmpdir()}/dobby-edge-`)
 
 test("a config that does not parse is moved to config.json.bad and setup starts clean", () => {
-  const d = tmp(), f = `${d}/config.json`
+  const d = tmp(),
+    f = `${d}/config.json`
   writeFileSync(f, '{ // mine\n "timezone": "UTC", }')
   let said = ""
-  assert.deepEqual(readPrivate(f, (b) => (said = b)), {})
+  assert.deepEqual(
+    readPrivate(f, (b) => (said = b)),
+    {},
+  )
   assert.equal(said, `${f}.bad`)
   assert.ok(existsSync(`${f}.bad`) && !existsSync(f))
   writeFileSync(f, '{"timezone":"UTC"}')
@@ -46,7 +50,8 @@ test("machine id: random, made once, never a hostname or user name", () => {
 
 test("fix text follows the platform", async () => {
   const probe = async () => ({ ok: false, out: "" })
-  const row = async (platform: NodeJS.Platform, name: string) => (await basics({ probe, platform, node: "20.0.0", secrets: {}, env: {}, configPath: "/none", freeGb: 100 })).find((r) => r.name === name)!.fix
+  const row = async (platform: NodeJS.Platform, name: string) =>
+    (await basics({ probe, platform, node: "20.0.0", secrets: {}, env: {}, configPath: "/none", freeGb: 100 })).find((r) => r.name === name)!.fix
   assert.match((await row("linux", "git"))!, /apt install git.*dnf/)
   assert.match((await row("linux", "GitHub CLI"))!, /cli\.github\.com/)
   assert.match((await row("linux", "Node"))!, /fnm/)
@@ -60,24 +65,46 @@ test("disk row: not required, fails under 15 GB; doctor rows for version, time z
   const low = (await basics({ ...o, freeGb: 3 })).find((r) => r.name === "disk")!
   assert.deepEqual([low.ok, low.required, low.detail], [false, false, "3 GB free"])
   assert.equal((await basics({ ...o, freeGb: 90 })).find((r) => r.name === "disk")!.ok, true)
-  const rows = await basics({ exists: () => true, ...o, freeGb: 90, jobs: true, uid: 1, read: () => "", version: "9.9.9", zone: "Asia/Kolkata", dataDir: "/Volumes/nas/dobby", mounts: "nas:/share on /Volumes/nas (nfs, nodev)\n/dev/disk3s1 on / (apfs, local)" })
+  const rows = await basics({
+    exists: () => true,
+    ...o,
+    freeGb: 90,
+    jobs: true,
+    uid: 1,
+    read: () => "",
+    version: "9.9.9",
+    zone: "Asia/Kolkata",
+    dataDir: "/Volumes/nas/dobby",
+    mounts: "nas:/share on /Volumes/nas (nfs, nodev)\n/dev/disk3s1 on / (apfs, local)",
+  })
   const by = Object.fromEntries(rows.map((r) => [r.name, r]))
   assert.equal(by["Dobby"].detail, "9.9.9")
-  assert.equal(by["time zone"].ok, Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Kolkata")
+  assert.equal(by["time zone"].ok, sameZone(Intl.DateTimeFormat().resolvedOptions().timeZone, "Asia/Kolkata"))
+  assert.equal(sameZone("Asia/Kolkata", "Asia/Calcutta"), true, "an alias is the same zone, not a warning")
+  assert.equal(sameZone("Asia/Kolkata", "Europe/London"), false)
   assert.match(by["data folder"].detail, /network drive \(nfs\)/)
   assert.match(by["data folder"].fix!, /DOBBY_DIR/)
 })
 
 test("networkFs: Linux by statfs type, macOS by the longest mount", () => {
-  assert.equal(networkFs("/home/a/x", "linux", "", () => 0x6969), "network")
-  assert.equal(networkFs("/home/a/x", "linux", "", () => 0xef53), null)
+  assert.equal(
+    networkFs("/home/a/x", "linux", "", () => 0x6969),
+    "network",
+  )
+  assert.equal(
+    networkFs("/home/a/x", "linux", "", () => 0xef53),
+    null,
+  )
   const mounts = "/dev/disk3s1 on / (apfs, local)\nnas:/h on /Users/a (nfs, nodev)"
   assert.equal(networkFs("/Users/a/.local/share/dobby", "darwin", mounts), "nfs")
   assert.equal(networkFs("/opt/dobby", "darwin", mounts), null)
 })
 
 test("tool installs: uv, pipx or a note; Homebrew or a link; the wrong rtk is not found", () => {
-  const only = (...b: string[]) => (x: string) => b.includes(x)
+  const only =
+    (...b: string[]) =>
+    (x: string) =>
+      b.includes(x)
   assert.match(installPlan("graphify", only("uv")).cmds[0], /^uv tool install graphifyy==/)
   assert.match(installPlan("graphify", only("pipx")).cmds[0], /^pipx install graphifyy==/)
   const none = installPlan("graphify", only())
@@ -87,8 +114,14 @@ test("tool installs: uv, pipx or a note; Homebrew or a link; the wrong rtk is no
   const nb = installPlan("rtk", only())
   assert.deepEqual(nb.cmds, [])
   assert.match(nb.note!, /rtk-ai\.app/)
-  assert.equal(rtkOk((a) => (a[0] === "gain" ? 2 : 0)), false) // Rust Type Kit: --version works, gain does not
-  assert.equal(rtkOk(() => 0), true)
+  assert.equal(
+    rtkOk((a) => (a[0] === "gain" ? 2 : 0)),
+    false,
+  ) // Rust Type Kit: --version works, gain does not
+  assert.equal(
+    rtkOk(() => 0),
+    true,
+  )
 })
 
 test("secrets file: export, digits in names, single and double quotes; setSecret writes 0600 and replaces", () => {

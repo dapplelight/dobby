@@ -15,11 +15,23 @@ const { providersConfigSchema } = await import("../src/providers/config.ts")
 const { DEFAULT_ROSTER } = await import("../src/providers/router.ts")
 type Adapter = import("../src/agents.ts").Adapter
 
-const bin = (name: string, src: string) => { const p = `${dir}/${name}`; writeFileSync(p, `#!/usr/bin/env node\n${src}`); chmodSync(p, 0o755); return p }
+const bin = (name: string, src: string) => {
+  const p = `${dir}/${name}`
+  writeFileSync(p, `#!/usr/bin/env node\n${src}`)
+  chmodSync(p, 0o755)
+  return p
+}
 const fake = (name: string, text = name): Adapter => ({ name, guarded: false, run: async () => ({ ok: true, text }) })
 const claudeA: Adapter = { name: "claude-code", guarded: true, run: async () => ({ ok: true, text: "claude" }) }
 const byName = (n: string) => DEFAULT_ROSTER.find((e) => e.name === n)!
-const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
 
 test("gate: providers absent or not enabled = claude() calls the original once with the same options", async () => {
   const db = open(":memory:")
@@ -28,7 +40,10 @@ test("gate: providers absent or not enabled = claude() calls the original once w
     setConfig({ ...base, providers })
     const seen: unknown[] = []
     const o = { project: "p", kind: "review", model: "opus", prompt: "x", args: ["--allowedTools", "Read"] }
-    const r = await L.claude(db, o, async (_d, got) => { seen.push(got); return { ok: true, text: "native" } })
+    const r = await L.claude(db, o, async (_d, got) => {
+      seen.push(got)
+      return { ok: true, text: "native" }
+    })
     assert.equal(r.text, "native")
     assert.equal(seen[0], o, "same object, untouched")
   }
@@ -37,10 +52,15 @@ test("gate: providers absent or not enabled = claude() calls the original once w
 
 test("resolveAdapter: code-editing runs stay on claude; disabled/unusable profiles are skipped; providers only for tool-less runs", () => {
   const roster = DEFAULT_ROSTER
-  const table = { main: "codex", roles: {
-    builder: { primary: "codex", fallback: [] }, reviewer: { primary: "codex", fallback: ["claude-code"] },
-    "chief-of-staff": { primary: "gpt-5-mini", fallback: ["codex"] }, designer: { primary: "gemini-cli", fallback: [] },
-  } }
+  const table = {
+    main: "codex",
+    roles: {
+      builder: { primary: "codex", fallback: [] },
+      reviewer: { primary: "codex", fallback: ["claude-code"] },
+      "chief-of-staff": { primary: "gpt-5-mini", fallback: ["codex"] },
+      designer: { primary: "gemini-cli", fallback: [] },
+    },
+  }
   const make = { claude: claudeA, codex: () => fake("codex"), provider: () => fake("provider"), acp: (_e: unknown, b: string, argv: string[]) => fake(`acp:${b} ${argv.join(" ")}`) }
   const r = (role: string, o: { kind: string; args?: string[] }, extra: object = {}, m: object = make) => A.resolveAdapter(role, o, { roster, table, health: {}, ...extra }, m as any)
   assert.equal(r("builder", { kind: "build" }).adapter.name, "claude-code")
@@ -54,7 +74,11 @@ test("resolveAdapter: code-editing runs stay on claude; disabled/unusable profil
   assert.equal(r("onboarder", { kind: "onboard", args: ro }, { table: ob, cfg: { providers: { "codex-cli": { enabled: false } } } }).adapter.name, "claude-code")
   assert.equal(r("onboarder", { kind: "onboard", args: ro }, { table: ob, health: { codex: { down: true }, "gpt-5-mini": { down: true } } }).profile, "claude-code")
   assert.equal(r("onboarder", { kind: "onboard", args: ["--tools", ""] }, { table: ob }).adapter.name, "provider")
-  assert.equal(r("onboarder", { kind: "onboard", args: ["--tools", ""] }, { table: ob }, { ...make, provider: () => undefined }).profile, "claude-code", "no ModelCall injected; a tool-less run never goes to codex")
+  assert.equal(
+    r("onboarder", { kind: "onboard", args: ["--tools", ""] }, { table: ob }, { ...make, provider: () => undefined }).profile,
+    "claude-code",
+    "no ModelCall injected; a tool-less run never goes to codex",
+  )
   assert.equal(r("onboarder", { kind: "onboard", args: ["--allowedTools", "Read"] }, { table: ob }).adapter.name, "codex", "a run with tools never goes to a plain provider")
   for (const kind of ["cos", "design", "pm", "area-pm", "brainstorm"]) {
     const t = { ...table, roles: { x: { primary: "codex", fallback: [] } } }
@@ -69,13 +93,24 @@ test("resolveAdapter: code-editing runs stay on claude; disabled/unusable profil
   assert.equal(r("designer", { kind: "design", args: ro, model: "opus" } as any, { cfg: { providers: {}, acp: true } }).profile, "claude-code", "opus floor: mid-tier gemini skipped")
   const rev = { ...table, roles: { ...table.roles, reviewer: { primary: "gemini-cli", fallback: ["codex", "claude-code"] } } }
   for (const kind of ["review", "review-chat", "check"])
-    assert.equal(r("reviewer", { kind, args: ro }, { table: rev, cfg: { providers: {}, acp: true } }).profile, "claude-code", `${kind}: ACP reads are not scoped (Gemini reads without asking), never codex`)
+    assert.equal(
+      r("reviewer", { kind, args: ro }, { table: rev, cfg: { providers: {}, acp: true } }).profile,
+      "claude-code",
+      `${kind}: ACP reads are not scoped (Gemini reads without asking), never codex`,
+    )
   assert.equal(r("lead", { kind: "lead" }).profile, "claude-code", "no route = claude")
 })
 
 test("routed: unmapped kind or disabled = once; non-claude success returned; non-claude failure falls back to claude once", async () => {
   const db = open(":memory:")
-  const detected = async () => ({ harnesses: [{ id: "claude-code", path: "/c", loggedIn: true as const }, { id: "codex-cli", path: "/x", loggedIn: true as const }], apiKeys: [], local: [] })
+  const detected = async () => ({
+    harnesses: [
+      { id: "claude-code", path: "/c", loggedIn: true as const },
+      { id: "codex-cli", path: "/x", loggedIn: true as const },
+    ],
+    apiKeys: [],
+    local: [],
+  })
   const cfg = providersConfigSchema.parse({ enabled: true, roles: { onboarder: { primary: "codex", fallback: ["claude-code"] } } })
   let natives = 0
   const once = async () => (natives++, { ok: true, text: "native" })
@@ -103,13 +138,24 @@ test("routed: a failed profile tries the route's next non-claude profile before 
   const detected = async () => ({ harnesses: [{ id: "claude-code", path: "/c", loggedIn: true as const }], apiKeys: [{ provider: "openai", envVar: "OPENAI_API_KEY" }], local: [] })
   const cfg = providersConfigSchema.parse({ enabled: true, roles: { onboarder: { primary: "gpt-5", fallback: ["gpt-5-mini", "claude-code"] } } })
   const o = { project: "p", kind: "onboard", model: "haiku", prompt: "x", args: ["--tools", ""] }
-  const order: string[] = [], logs: string[] = []
-  const f = A.routed(async () => (order.push("claude"), { ok: true, text: "native" }), { cfg, detected, log: (m) => logs.push(m), makers: {
-    provider: (e) => ({ name: e.name, guarded: false, run: async () => {
-      order.push(e.name)
-      if (e.name === "gpt-5") throw new Error("leaked secret sk-123 from the agent")
-      return { ok: true, text: "mini" }
-    } }) } })
+  const order: string[] = [],
+    logs: string[] = []
+  const f = A.routed(async () => (order.push("claude"), { ok: true, text: "native" }), {
+    cfg,
+    detected,
+    log: (m) => logs.push(m),
+    makers: {
+      provider: (e) => ({
+        name: e.name,
+        guarded: false,
+        run: async () => {
+          order.push(e.name)
+          if (e.name === "gpt-5") throw new Error("leaked secret sk-123 from the agent")
+          return { ok: true, text: "mini" }
+        },
+      }),
+    },
+  })
   const r = await f(db, o)
   assert.deepEqual(order, ["gpt-5", "gpt-5-mini"])
   assert.equal(r.text, "mini")
@@ -122,7 +168,13 @@ test("routed: runs that cannot leave claude skip detection entirely", async () =
   const db = open(":memory:")
   const cfg = providersConfigSchema.parse({ enabled: true })
   let detects = 0
-  const f = A.routed(async () => ({ ok: true, text: "native" }), { cfg, detected: async () => { detects++; throw new Error("no") } })
+  const f = A.routed(async () => ({ ok: true, text: "native" }), {
+    cfg,
+    detected: async () => {
+      detects++
+      throw new Error("no")
+    },
+  })
   for (const o of [{ kind: "onboard" }, { kind: "onboard", args: ["--tools", ""], session: "t1" }, { kind: "onboard", args: ["--allowedTools", "Edit"] }])
     assert.equal((await f(db, { project: "p", model: "sonnet", prompt: "x", ...o })).text, "native")
   assert.equal(detects, 0)
@@ -134,10 +186,17 @@ test("claude(): a stalled routed run that already fell back to claude is not ret
   setConfig({ ...base, providers: providersConfigSchema.parse({ enabled: true }) })
   try {
     let calls = 0
-    const r = await L.claude(db, { project: "p", kind: "lead", model: "sonnet", prompt: "x" }, async () => (calls++, { ok: false, text: "", reason: "stalled", agents: 2 }), async () => {})
+    const r = await L.claude(
+      db,
+      { project: "p", kind: "lead", model: "sonnet", prompt: "x" },
+      async () => (calls++, { ok: false, text: "", reason: "stalled", agents: 2 }),
+      async () => {},
+    )
     assert.equal(calls, 1)
     assert.equal(r.reason, "stalled")
-  } finally { setConfig(undefined) }
+  } finally {
+    setConfig(undefined)
+  }
 })
 
 test("editsCode: deny by default; only provably read-only tool lists leave claude", () => {
@@ -162,7 +221,15 @@ test("editsCode: deny by default; only provably read-only tool lists leave claud
   assert.equal(e(["--allowedTools", "Read"], "build"), true)
   assert.equal(e(["--allowedTools", "Read"], "cos", { DOBBY_SANDBOX_ROLES: "build,cos" }), true, "sandboxed kind stays on claude")
   assert.equal(e(["--allowedTools", "Read"], "cos", { DOBBY_SANDBOX_ROLES: "build,cos", DOBBY_BUILDER_SANDBOX: "off" }), false)
-  for (const extra of [["--dangerously-skip-permissions"], ["--permission-mode", "plan"], ["--permission-mode=bypassPermissions"], ["--settings", "x.json"], ["--mcp-config", "m.json"], ["--agents", "{}"], ["--"]])
+  for (const extra of [
+    ["--dangerously-skip-permissions"],
+    ["--permission-mode", "plan"],
+    ["--permission-mode=bypassPermissions"],
+    ["--settings", "x.json"],
+    ["--mcp-config", "m.json"],
+    ["--agents", "{}"],
+    ["--"],
+  ])
     assert.equal(e(["--tools", "", ...extra]), true, `${extra[0]} keeps the run on claude`)
   assert.equal(e(["--tools", "default"]), true, "--tools default = every tool")
   assert.equal(e(["--tools"]), true, "bare --tools")
@@ -183,8 +250,10 @@ test("harness settings: per-harness keys from providers.<id>.keyEnv; review/chec
   const h = A.acpHarden({ provider: "gemini-cli", model: "gemini-2.5-pro" }, dir)
   assert.deepEqual(h.args, ["--approval-mode", "default", "--allowed-mcp-server-names", "", "--extensions", "none", "--model", "gemini-2.5-pro"])
   const read = ["read_file", "read_many_files", "list_directory", "glob", "search_file_content"]
-  assert.deepEqual(JSON.parse(readFileSync(h.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, "utf8")), { mcpServers: {}, tools: { autoAccept: false, core: read,
-    exclude: ["google_web_search", "web_fetch", "write_file", "replace", "save_memory", "run_shell_command"] } })
+  assert.deepEqual(JSON.parse(readFileSync(h.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, "utf8")), {
+    mcpServers: {},
+    tools: { autoAccept: false, core: read, exclude: ["google_web_search", "web_fetch", "write_file", "replace", "save_memory", "run_shell_command"] },
+  })
   const hs = A.acpHarden({ provider: "gemini-cli", model: "default" }, dir, true)
   assert.deepEqual(JSON.parse(readFileSync(hs.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, "utf8")).tools.core, [...read, "run_shell_command"])
   assert.ok(A.codexArgs("/w", "/o", "default", "max").includes('model_reasoning_effort="high"'))
@@ -200,13 +269,16 @@ test("harness settings: per-harness keys from providers.<id>.keyEnv; review/chec
 test("codex adapter: argv array, read-only sandbox, prompt on stdin, no Claude or other credentials in its env", async () => {
   const db = open(":memory:")
   const log = `${dir}/codex.json`
-  const codex = bin("codex", `const fs = require("fs"); const a = process.argv.slice(2); let input = ""
+  const codex = bin(
+    "codex",
+    `const fs = require("fs"); const a = process.argv.slice(2); let input = ""
 process.stdin.on("data", (d) => (input += d)).on("end", () => {
   fs.writeFileSync(process.env.FAKE_LOG, JSON.stringify({ a, input, env: Object.keys(process.env) }))
   if (process.env.FAKE_MODE === "fail") { process.stderr.write("codex: not logged in"); process.exit(2) }
   process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 10, output_tokens: 500 } }) + "\\n")
   fs.writeFileSync(a[a.indexOf("--output-last-message") + 1], "codex says hi\\n")
-})`)
+})`,
+  )
   const saved = { ...process.env }
   Object.assign(process.env, { FAKE_LOG: log, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-x", ANTHROPIC_API_KEY: "sk-ant-y", ANTHROPIC_BASE_URL: "http://z", GH_TOKEN: "ghp_z", OPENAI_API_KEY: "sk-o" })
   try {
@@ -234,7 +306,8 @@ process.stdin.on("data", (d) => (input += d)).on("end", () => {
 
 test("permit: deny by default; reads inside cwd only and never secret files; execute through the guard + policy table", () => {
   const cwd = mkdtempSync(`${dir}/repo-`)
-  mkdirSync(`${cwd}/src`); mkdirSync(`${cwd}/.git`)
+  mkdirSync(`${cwd}/src`)
+  mkdirSync(`${cwd}/.git`)
   for (const f of ["src/a.ts", ".env.local", ".git/config", "..foo"]) writeFileSync(`${cwd}/${f}`, "x")
   const bash = L.roleArgs(["--allowedTools", "Read,Bash(ls:*),Bash(git:*)"]).bash
   const p = (tc: unknown) => A.permit(tc, { cwd, bash })
@@ -309,15 +382,23 @@ test("ACP: a full turn; permissions answered by policy (deny by default); capabi
 
 test("ACP: an unknown message ends the run and kills the agent; a silent agent is killed at the timeout", async () => {
   const agent = bin("acp-agent2", ACP)
-  for (const [mode, ms, want] of [["unknown", 10_000, /^protocol: unknown notification$/], ["hang", 300, /ACP setup: initialize got no answer/], ["early", 10_000, /update before session\/new/],
-    ["big", 10_000, /answer too large/], ["noreject", 10_000, /without a reject option/]] as const) {
+  // The setup and overall timers start at spawn, so a very short bound races node's own startup (the agent is killed before it writes
+  // its pid file). 5 s is >10x a node start, even on a loaded machine, and only the hang case ever reaches it (~5 s instead of the 30 s
+  // production default); every other case ends on the agent's own message, long before any timer.
+  for (const [mode, want] of [
+    ["unknown", /^protocol: unknown notification$/],
+    ["hang", /ACP setup: initialize got no answer/],
+    ["early", /update before session\/new/],
+    ["big", /answer too large/],
+    ["noreject", /without a reject option/],
+  ] as const) {
     const log = `${dir}/acp-${mode}.pid`
-    const r = await A.acpRun(agent, [], { cwd: dir, env: { ...process.env, FAKE_MODE: mode, FAKE_LOG: log }, prompt: "hi", timeoutMs: 10_000, requestMs: ms, permit: () => true })
+    const r = await A.acpRun(agent, [], { cwd: dir, env: { ...process.env, FAKE_MODE: mode, FAKE_LOG: log }, prompt: "hi", timeoutMs: 120_000, requestMs: 5_000, permit: () => true })
     assert.equal(r.ok, false)
     assert.match(r.reason!, want)
     assert.ok(!r.timedOut, `${mode}: not a stall`)
     const pid = Number(readFileSync(log, "utf8"))
-    for (let i = 0; i < 20 && alive(pid); i++) await L.sleep(50)
+    for (let i = 0; i < 100 && alive(pid); i++) await L.sleep(50)
     assert.equal(alive(pid), false, `${mode}: agent killed`)
   }
 })
@@ -350,10 +431,21 @@ test("pace per provider: two providers, each skipped at its own 24-hour dollar o
   assert.deepEqual(Object.keys(A.paced(db, cfg, roster)).sort(), ["codex", "flash"])
   assert.deepEqual(A.paced(db, cfg, roster, Date.now() + 25 * 3600_000), {}, "a day later the runs have aged out")
   // the router honours it: codex at its pace, so the onboard run goes on to claude
-  const detected = async () => ({ harnesses: [{ id: "claude-code", path: "/c", loggedIn: true as const }, { id: "codex-cli", path: "/x", loggedIn: true as const }], apiKeys: [], local: [] })
+  const detected = async () => ({
+    harnesses: [
+      { id: "claude-code", path: "/c", loggedIn: true as const },
+      { id: "codex-cli", path: "/x", loggedIn: true as const },
+    ],
+    apiKeys: [],
+    local: [],
+  })
   const rcfg = providersConfigSchema.parse({ enabled: true, providers: { "codex-cli": { limit: { dailyRuns: 1 } } }, roles: { onboarder: { primary: "codex", fallback: ["claude-code"] } } })
   const db2 = open(":memory:")
-  const route = A.routed(async () => ({ ok: true, text: "native" }), { cfg: rcfg, detected, makers: { codex: (e) => ({ name: "codex", guarded: false, run: async () => (logRun(db2, { project: "p", kind: "onboard", model: `codex:${e.model}`, ok: true }), { ok: true, text: "codex" }) }) } })
+  const route = A.routed(async () => ({ ok: true, text: "native" }), {
+    cfg: rcfg,
+    detected,
+    makers: { codex: (e) => ({ name: "codex", guarded: false, run: async () => (logRun(db2, { project: "p", kind: "onboard", model: `codex:${e.model}`, ok: true }), { ok: true, text: "codex" }) }) },
+  })
   const o = { project: "p", kind: "onboard", model: "sonnet", prompt: "x", args: ["--allowedTools", "Read"] }
   assert.deepEqual([(await route(db2, o)).text, (await route(db2, o)).text], ["codex", "native"])
 })

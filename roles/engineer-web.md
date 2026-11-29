@@ -1,4 +1,5 @@
 ---
+skills: diagnosing-bugs
 name: engineer-web
 title: Engineer (web)
 effort: high

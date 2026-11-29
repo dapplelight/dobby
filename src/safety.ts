@@ -8,7 +8,7 @@ import { config, type Config } from "./config.ts"
 import { decide, DEFAULT_RULES, RULES, type Ctx, type Rule } from "./policy.ts"
 import { EVERY_MERGE, PRESETS, type Act, type Category } from "./presets.ts"
 
-export { CATEGORIES, ACTIONS, PRESETS, PRESET_NAMES, type Act, type Category } from "./presets.ts"
+export { type Act, type Category } from "./presets.ts"
 export type Safety = Config["safety"]
 
 const RANK: Record<Act, number> = { auto: 0, review: 1, owner: 2, never: 3 }
@@ -23,13 +23,17 @@ const DOCS = /\.mdx?$/i
 export const isMigrationFile = (p: string) => !DOCS.test(p) && (/\.sql$/i.test(p) || /(^|\/)(migrations?|drizzle)\/.*\.(ts|js|py)$/i.test(p))
 // One left-to-right pass so a comment marker inside a string (or a quote inside a comment) is never misread; string contents and
 // referential actions (ON DELETE CASCADE, drizzle writes them on every foreign key) are not statements.
-const stripSql = (sql: string) => sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g, (m) => (m.startsWith("'") ? "''" : " ")).replace(/\bon\s+(?:delete|update)\s+(?:cascade|restrict|no\s+action|current_timestamp(?:\(\d*\))?|set\s+(?:null|default))\b/gi, " ")
+const stripSql = (sql: string) =>
+  sql
+    .replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g, (m) => (m.startsWith("'") ? "''" : " "))
+    .replace(/\bon\s+(?:delete|update)\s+(?:cascade|restrict|no\s+action|current_timestamp(?:\(\d*\))?|set\s+(?:null|default))\b/gi, " ")
 /** True when this SQL rewrites, moves or deletes existing data (the policy `data-migration` rule); CREATE TABLE/INDEX and ALTER TABLE ADD are schema. */
 export const sqlChangesData = (sql: string) => decide("deploy", stripSql(sql)).action !== "allow"
 // .ts/.js/.py migrations: the SQL sits inside quoted strings and ORM calls hide the rest, so strings are NOT stripped and the ORM
 // operations that drop, rename, rewrite or delete are matched too (Knex, Prisma/Drizzle, Sequelize, Alembic, Django, Rails). Fail safe:
 // the file is schema only when it is not destructive AND it shows a recognised schema-adding operation; anything else is data.
-const ORM_DESTRUCTIVE = /drop_?(table|column|index|constraint|schema|view)|remove_?(column|field|index|model|reference|foreign_?key|constraint)|rename_?(column|table|field|model|index)|alter_?(column|field|table)|change_?(column|table)|delete_?(model|from)|(bulk_?)?(delete|update|destroy|truncate)(_all|_many|many|From|Where)?\s*\(|\b(RunPython|RunSQL|RemoveField|DeleteModel|RenameField|RenameModel|AlterField|AlterModelTable|execute|executeRaw|queryRaw|raw|migrate_data|data_migration|update_all|delete_all)\b/i
+const ORM_DESTRUCTIVE =
+  /drop_?(table|column|index|constraint|schema|view)|remove_?(column|field|index|model|reference|foreign_?key|constraint)|rename_?(column|table|field|model|index)|alter_?(column|field|table)|change_?(column|table)|delete_?(model|from)|(bulk_?)?(delete|update|destroy|truncate)(_all|_many|many|From|Where)?\s*\(|\b(RunPython|RunSQL|RemoveField|DeleteModel|RenameField|RenameModel|AlterField|AlterModelTable|execute|executeRaw|queryRaw|raw|migrate_data|data_migration|update_all|delete_all)\b/i
 const ORM_SCHEMA = /create_?table|add_?column|create_?index|add_?index|add_?field|add_?reference|CreateModel|AddField|AddIndex|(pg|sqlite|mysql)Table|CREATE\s+(UNIQUE\s+)?(TABLE|INDEX)|ADD\s+COLUMN/i
 /** Same as sqlChangesData for a migration file by path; a non-.sql file goes through the ORM check above. */
 export const migrationChangesData = (path: string, text: string) => {
@@ -39,11 +43,23 @@ export const migrationChangesData = (path: string, text: string) => {
 }
 /** Added lines of each migration file in a unified diff: { path, sql }. */
 export function sqlFromDiff(diff: string): { path: string; sql: string }[] {
-  return diff.split(/^diff --git /m).slice(1).flatMap((chunk) => {
-    const path = /^a\/.+? b\/(.+?)\s*$/m.exec(chunk)?.[1] // the new path (b/): a renamed migration is listed under it
-    if (!path || !isMigrationFile(path)) return []
-    return [{ path, sql: chunk.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n") }]
-  })
+  return diff
+    .split(/^diff --git /m)
+    .slice(1)
+    .flatMap((chunk) => {
+      const path = /^a\/.+? b\/(.+?)\s*$/m.exec(chunk)?.[1] // the new path (b/): a renamed migration is listed under it
+      if (!path || !isMigrationFile(path)) return []
+      return [
+        {
+          path,
+          sql: chunk
+            .split("\n")
+            .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
+            .map((l) => l.slice(1))
+            .join("\n"),
+        },
+      ]
+    })
 }
 
 // ---- word and path pre-filters ----------------------------------------------------------------------------------------------------
@@ -57,20 +73,40 @@ const TEXT: Record<string, RegExp> = {
 }
 const TITLE: Record<string, RegExp> = { deploys: /deploy|production|\bci\b|github actions|\bworkflows?\b|pipeline/i, releases: /release|play console|play store|app store|publish/i }
 const PATH: Record<string, (p: string) => boolean> = {
-  payments: nonDoc(/payment|billing/i), auth: nonDoc(/(^|\/)auth|oauth/i), secrets: nonDoc(/\.env|(^|\/)secrets?\b/i),
-  deploys: nonDoc(/wrangler\.(toml|jsonc?)$|(^|\/)\.github\/workflows\/|(^|\/)dockerfile/i), config: nonDoc(/wrangler\.(toml|jsonc?)$|eas\.json$|app\.json$|\.config\.\w+$/i),
+  payments: nonDoc(/payment|billing/i),
+  auth: nonDoc(/(^|\/)auth|oauth/i),
+  secrets: nonDoc(/\.env|(^|\/)secrets?\b/i),
+  deploys: nonDoc(/wrangler\.(toml|jsonc?)$|(^|\/)\.github\/workflows\/|(^|\/)dockerfile/i),
+  config: nonDoc(/wrangler\.(toml|jsonc?)$|eas\.json$|app\.json$|\.config\.\w+$/i),
   releases: nonDoc(/eas\.json$|(^|\/)fastlane\//i),
 }
-const CLIENT_TEXT = /client|couple|rsvp|invite/i
-// client folders, plus any path naming a client from config clientNames (read per call: tests and setup change the config)
-const clientPathRe = () => { const names = config().clientNames.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"); return new RegExp(`(^|[/-])clients?\\/|couple${names ? `|${names}` : ""}`, "i") }
-/** Demo sources (templates/, demo/, demos/) are not client work even when named rsvp*; client folders inside them still are (owner 16 Oct, PR #16). */
-export const clientPath = (p: string) => { const re = clientPathRe(); return re.test(p.replace(/\/?\b(templates|demos?)\/[\w./-]*/g, (m) => (re.test(m) ? m : " "))) || (/rsvp/i.test(p) && !/(^|\/)(templates|demos?)\//.test(p)) }
+const esc = (n: string) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+/** "client" plus config clientWords (words that mean client work in your trade), read per call: tests and setup change the config. */
+const clientText = () => new RegExp(["client", ...config().clientWords.map(esc)].join("|"), "i")
+// client folders, plus any path naming a client from config clientNames
+const clientPathRe = () => {
+  const names = config().clientNames.map(esc).join("|")
+  return new RegExp(`(^|[/-])clients?\\/${names ? `|${names}` : ""}`, "i")
+}
+const wordsRe = () => {
+  const w = config().clientWords.map(esc).join("|")
+  return w ? new RegExp(w, "i") : null
+}
+/** Demo sources (templates/, demo/, demos/) are not client work even when named with a clientWords word; client folders inside them still are (owner 16 Oct, PR #16). */
+export const clientPath = (p: string) => {
+  const re = clientPathRe(),
+    w = wordsRe()
+  return re.test(p.replace(/\/?\b(templates|demos?)\/[\w./-]*/g, (m) => (re.test(m) ? m : " "))) || (!!w && w.test(p) && !/(^|\/)(templates|demos?)\//.test(p))
+}
 
-/** A real client folder or a named client's file: firm, no classifier can free it. Narrower than clientPath (no couple/rsvp substrings in product files). */
+/** A real client folder or a named client's file: firm, no classifier can free it. Narrower than clientPath (no clientWords substrings in product files). */
 export const firmClientPath = (p: string) => {
-  const names = config().clientNames.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
-  return new RegExp(`(^|/)clients?/${names ? `|(^|[/-])(${names})[-_/]` : ""}`, "i").test(p.replace(/\/?\b(templates|demos?)\/(?!clients?\/)[\w./-]*/g, (m) => (new RegExp(`(^|[/-])(${names || "(?!)"})[-_/]`, "i").test(m) ? m : " ")))
+  const names = config()
+    .clientNames.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|")
+  return new RegExp(`(^|/)clients?/${names ? `|(^|[/-])(${names})[-_/]` : ""}`, "i").test(
+    p.replace(/\/?\b(templates|demos?)\/(?!clients?\/)[\w./-]*/g, (m) => (new RegExp(`(^|[/-])(${names || "(?!)"})[-_/]`, "i").test(m) ? m : " ")),
+  )
 }
 
 export type Input = { text: string; title?: string; files?: string[]; sql?: { path: string; sql: string }[]; project?: string; ownerWords?: boolean }
@@ -90,13 +126,14 @@ export function candidates(i: Input): Category[] {
   // Queue time has the text only, no files: a ticket that talks about a migration is held at the migration rule (schema; the files and SQL
   // decide data vs schema once there is a diff). With files, only a real migration file counts ("no migration file = no migration category").
   if (soft && !files.length && MIGRATION_TEXT.test(i.text)) out.add("migrations.schema")
-  if ((soft && !!i.project && config().clientProjects.includes(i.project) && CLIENT_TEXT.test(i.text)) || (!!i.project && config().clientProjects.includes(i.project) && files.some(clientPath))) out.add("client-sites")
+  if ((soft && !!i.project && config().clientProjects.includes(i.project) && clientText().test(i.text)) || (!!i.project && config().clientProjects.includes(i.project) && files.some(clientPath)))
+    out.add("client-sites")
   return [...out]
 }
 
 // ---- classification ---------------------------------------------------------------------------------------------------------------
 export type Result = { categories: Category[]; why: Partial<Record<Category, string>>; unsure: Category[]; denied?: string; noAnswer?: Category[] }
-export type Opts = { fetcher?: typeof fetch; db?: import("./db.ts").DB; useJev?: boolean; ask?: (prompt: string) => Promise<string | undefined>; safety?: Safety }
+export type Opts = { fetcher?: typeof fetch; db?: import("./db.ts").DB; ticket?: number; useJev?: boolean; ask?: (prompt: string) => Promise<string | undefined>; safety?: Safety }
 
 const QUESTION: Record<(typeof FUZZY)[number], string> = {
   payments: "Does this change handle real money: charging, billing, refunds, payouts, subscriptions or payment provider code? Say no if payment is only a word in docs, copy or a list.",
@@ -107,7 +144,9 @@ const QUESTION: Record<(typeof FUZZY)[number], string> = {
 const summary = (i: Input) => `Ticket: ${i.text.slice(0, 1200)}\nChanged files (${i.files?.length ?? 0}): ${(i.files ?? []).slice(0, 40).join(", ")}`
 
 let warned = false
-const warnNoKey = () => { if (!warned && !process.env.NODE_TEST_CONTEXT) (warned = true, console.error("safety: classifier is jev but the Jev key is not set; using the model")) }
+const warnNoKey = () => {
+  if (!warned && !process.env.NODE_TEST_CONTEXT) ((warned = true), console.error("safety: classifier is jev but the Jev key is not set; using the model"))
+}
 type Verdict = "yes" | "no" | "unsure" | undefined // undefined: no model could answer
 async function jev(i: Input, cats: Category[], f?: typeof fetch): Promise<Record<string, Verdict>> {
   const { ask, jevKey } = await import("./jev.ts") // optional service: loaded only when classifier is "jev"
@@ -116,17 +155,21 @@ async function jev(i: Input, cats: Category[], f?: typeof fetch): Promise<Record
   return Object.fromEntries(cats.map((c) => [c, a[c].fromJev ? (a[c].value as Verdict) : undefined]))
 }
 async function modelAsk(i: Input, cats: Category[], o: Opts): Promise<Record<string, Verdict>> {
-  const ask = o.ask ?? (o.db ? defaultModel(o.db) : undefined)
+  const ask = o.ask ?? (o.db ? defaultModel(o.db, o.ticket) : undefined)
   if (!ask) return {}
   try {
-    const text = await ask(`Judge a software change. ${summary(i)}\n\nFor each category answer "yes", "no" or "unsure":\n${cats.map((c) => `- ${c}: ${QUESTION[c as (typeof FUZZY)[number]]}`).join("\n")}\nAnswer with ONLY one JSON object like {"${cats[0]}":"no"}.`)
+    const text = await ask(
+      `Judge a software change. ${summary(i)}\n\nFor each category answer "yes", "no" or "unsure":\n${cats.map((c) => `- ${c}: ${QUESTION[c as (typeof FUZZY)[number]]}`).join("\n")}\nAnswer with ONLY one JSON object like {"${cats[0]}":"no"}.`,
+    )
     const j = JSON.parse(/\{[\s\S]*\}/.exec(text ?? "")?.[0] ?? "null") as Record<string, string> | null
     return Object.fromEntries(cats.map((c) => [c, j && ["yes", "no", "unsure"].includes(j[c]) ? (j[c] as Verdict) : undefined]))
-  } catch { return {} }
+  } catch {
+    return {}
+  }
 }
-const defaultModel = (db: import("./db.ts").DB) => async (prompt: string) => {
+const defaultModel = (db: import("./db.ts").DB, ticket?: number) => async (prompt: string) => {
   const { claude } = await import("./lib.ts")
-  const r = await claude(db, { project: "dobby", kind: "safety-classify", model: "haiku", args: ["--setting-sources", "project", "--tools", ""], prompt })
+  const r = await claude(db, { project: "dobby", kind: "safety-classify", ticket, model: "haiku", args: ["--setting-sources", "project", "--tools", ""], prompt })
   return r.ok ? r.text : undefined
 }
 
@@ -134,7 +177,9 @@ const defaultModel = (db: import("./db.ts").DB) => async (prompt: string) => {
  * The categories this change touches. files/sql are optional (queue time has only the text). Never throws: a classifier that
  * errors falls back (Jev -> the model -> the words alone), so a failure can only make Dobby more careful, never skip a check.
  */
-export async function classify(i: Input, o: Opts = {}): Promise<Result> {
+export async function classify(input: Input, o: Opts = {}): Promise<Result> {
+  // a caller that parsed git output badly can pass an undefined path (#1489): drop it instead of crashing the tick
+  const i = input.files ? { ...input, files: input.files.filter((f) => typeof f === "string") } : input
   const s = o.safety ?? config().safety
   const table = resolve(s)
   const why: Result["why"] = {}
@@ -145,15 +190,31 @@ export async function classify(i: Input, o: Opts = {}): Promise<Result> {
     const bad = mig.map((p) => ({ p, sql: i.sql?.find((x) => x.path === p)?.sql })).find((m) => m.sql === undefined || migrationChangesData(m.p, m.sql))
     const c: Category = bad ? "migrations.data" : "migrations.schema"
     cats.add(c)
-    why[c] = bad ? (bad.sql === undefined ? `${bad.p}: SQL not readable, so treated as data-changing` : `${bad.p} changes existing data${/\.sql$/i.test(bad.p) ? "" : " (or is not a recognised schema-only change)"}`) : `${mig.join(", ")}: schema only`
+    why[c] = bad
+      ? bad.sql === undefined
+        ? `${bad.p}: SQL not readable, so treated as data-changing`
+        : `${bad.p} changes existing data${/\.sql$/i.test(bad.p) ? "" : " (or is not a recognised schema-only change)"}`
+      : `${mig.join(", ")}: schema only`
   }
   const cand = candidates(i)
-  for (const c of cand) if ((DETERMINISTIC as readonly string[]).includes(c)) { cats.add(c); why[c] = "matched by words or file paths" }
+  for (const c of cand)
+    if ((DETERMINISTIC as readonly string[]).includes(c)) {
+      cats.add(c)
+      why[c] = "matched by words or file paths"
+    }
   // a client folder in the changed files is firm (client guard): only the words in the ticket text go to the classifier
-  if (i.project && config().clientProjects.includes(i.project) && (i.files ?? []).some(firmClientPath)) { cats.add("client-sites"); why["client-sites"] = "a client folder among the changed files" }
+  if (i.project && config().clientProjects.includes(i.project) && (i.files ?? []).some(firmClientPath)) {
+    cats.add("client-sites")
+    why["client-sites"] = "a client folder among the changed files"
+  }
   const fuzzy = cand.filter((c) => (FUZZY as readonly string[]).includes(c) && table[c] !== "auto" && !(c === "client-sites" && cats.has(c))) // an auto category needs no judging
-  for (const c of cand) if (fuzzy.includes(c) === false && (FUZZY as readonly string[]).includes(c) && !cats.has(c)) { cats.add(c); why[c] = "matched by words (rule is auto, not judged)" }
-  const unsure: Category[] = [], noAnswer: Category[] = []
+  for (const c of cand)
+    if (fuzzy.includes(c) === false && (FUZZY as readonly string[]).includes(c) && !cats.has(c)) {
+      cats.add(c)
+      why[c] = "matched by words (rule is auto, not judged)"
+    }
+  const unsure: Category[] = [],
+    noAnswer: Category[] = []
   if (fuzzy.length) {
     let v: Record<string, Verdict> = {}
     if (s.classifier === "jev" && o.useJev !== false) v = await jev(i, fuzzy, o.fetcher).catch(() => ({}))
@@ -176,7 +237,9 @@ function hardDeny(i: Input): string | undefined {
   const ctx: Ctx = { project: i.project, title: i.title, ownerWords: i.ownerWords }
   const d = decide("ticket-text", i.text.trim(), undefined, ctx)
   if (d.action === "deny") return d.why
-  const p = (i.files ?? []).map((f) => f.replace(/\/?\b(templates|demos?)\/[\w./-]*/g, (m) => (clientPathRe().test(m) ? m : " "))).find((f) => decide("ticket-text", f, undefined, ctx).action === "deny")
+  const p = (i.files ?? [])
+    .map((f) => f.replace(/\/?\b(templates|demos?)\/[\w./-]*/g, (m) => (clientPathRe().test(m) ? m : " ")))
+    .find((f) => decide("ticket-text", f, undefined, ctx).action === "deny")
   return p ? `a real client's name in ${p}` : undefined
 }
 
@@ -241,7 +304,10 @@ export function explainOutcome(o: Awaited<ReturnType<typeof check>>, s: Safety =
   const lines = [`preset: ${s.preset}${Object.keys(s.rules).length ? ` + rules ${JSON.stringify(s.rules)}` : ""}, classifier: ${s.classifier}, unsure: ${s.unsure}`]
   lines.push(o.per.length ? `categories: ${o.per.map((p) => p.category).join(", ")}` : "categories: none")
   for (const p of o.per) lines.push(`  ${p.category}: ${p.action}${p.unsure ? " (unsure)" : ""}${p.why ? `, ${p.why}` : ""}`)
-  if (o.result.noAnswer?.length) lines.push(`note: the classifier gave no answer for ${o.result.noAnswer.join(", ")} (Claude errored, is signed out or is offline), so ${o.result.noAnswer.length === 1 ? "that category rests" : "those categories rest"} on word matching alone. Run \`dobby doctor\`.`)
+  if (o.result.noAnswer?.length)
+    lines.push(
+      `note: the classifier gave no answer for ${o.result.noAnswer.join(", ")} (Claude errored, is signed out or is offline), so ${o.result.noAnswer.length === 1 ? "that category rests" : "those categories rest"} on word matching alone. Run \`dobby doctor\`.`,
+    )
   lines.push(`action: ${o.action.toUpperCase()}`, `why: ${o.why}`)
   return lines.join("\n")
 }

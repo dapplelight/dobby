@@ -4,7 +4,7 @@ import { z } from "zod"
 import type { Detected } from "./detect.ts"
 import { HARNESSES } from "./presets.ts"
 
-export type Tier = "top" | "mid" | "cheap" | "local"
+type Tier = "top" | "mid" | "cheap" | "local"
 export interface RosterEntry {
   name: string // the ProfileRef
   provider: string // preset or harness id
@@ -14,15 +14,31 @@ export interface RosterEntry {
   tier: Tier
   privateOk?: boolean // may see private text (default: false unless a local provider)
 }
-export type RoleKind = "build" | "review" | "plan" | "text"
-export interface RoleSpec { kind: RoleKind; sensitive?: boolean; private?: boolean; ownerData?: boolean; needs?: Partial<RosterEntry["capabilities"]> }
-export interface RoleRoute { primary: string; fallback: string[]; effort?: "low" | "medium" | "high"; maxCostUsd?: number }
-export interface RoutingTable { main: string; roles: Record<string, RoleRoute> }
+type RoleKind = "build" | "review" | "plan" | "text"
+export interface RoleSpec {
+  kind: RoleKind
+  sensitive?: boolean
+  private?: boolean
+  ownerData?: boolean
+  needs?: Partial<RosterEntry["capabilities"]>
+}
+interface RoleRoute {
+  primary: string
+  fallback: string[]
+  effort?: "low" | "medium" | "high"
+  maxCostUsd?: number
+}
+export interface RoutingTable {
+  main: string
+  roles: Record<string, RoleRoute>
+}
 
 // Hard limits are always on. Each can only be relaxed by naming it in allowUnsafe.
 export const UNSAFE_FLAGS = ["unsandboxed-builders", "sensitive-below-top", "private-remote", "owner-data-to-providers"] as const
-export type UnsafeFlag = (typeof UNSAFE_FLAGS)[number]
-export interface Policy { allowUnsafe: UnsafeFlag[] }
+type UnsafeFlag = (typeof UNSAFE_FLAGS)[number]
+export interface Policy {
+  allowUnsafe: UnsafeFlag[]
+}
 export const DEFAULT_POLICY: Policy = { allowUnsafe: [] }
 
 const caps = (tools: boolean, vision: boolean, longContext: boolean) => ({ tools, vision, longContext })
@@ -49,13 +65,13 @@ const costOf = (e: RosterEntry) => e.costPerMtok.input + e.costPerMtok.output
 const strongest = (a: RosterEntry, b: RosterEntry) => TIER_RANK[b.tier] - TIER_RANK[a.tier] || costOf(b) - costOf(a)
 const cheapest = (a: RosterEntry, b: RosterEntry) => costOf(a) - costOf(b) || TIER_RANK[b.tier] - TIER_RANK[a.tier]
 
-export function isAvailable(e: RosterEntry, d: Detected): boolean {
+function isAvailable(e: RosterEntry, d: Detected): boolean {
   if (isHarness(e)) return d.harnesses.some((h) => h.id === e.provider && h.loggedIn !== false)
   return d.apiKeys.some((k) => k.provider === e.provider) || d.local.some((l) => l.provider === e.provider)
 }
 
 /** Why `e` may not serve `role`, or null when it may. */
-export function violation(role: RoleSpec, e: RosterEntry, policy: Policy): string | null {
+function violation(role: RoleSpec, e: RosterEntry, policy: Policy): string | null {
   const unsafe = (f: UnsafeFlag) => policy.allowUnsafe.includes(f)
   if (role.kind === "build" && !isHarness(e)) return `${e.name}: builders need a harness`
   if (role.kind === "build" && !sandboxed(e) && !unsafe("unsandboxed-builders")) return `${e.name}: builders only on sandboxed harnesses`
@@ -73,7 +89,10 @@ export function planRouting(detected: Detected, roster: RosterEntry[], roles: Re
     const ok = avail.filter((e) => !violation(spec, e, policy))
     // review/plan/build: strongest first; text-only: cheapest capable first.
     ok.sort(spec.kind === "text" ? cheapest : strongest)
-    if (!ok.length) { unassigned.push(name); continue }
+    if (!ok.length) {
+      unassigned.push(name)
+      continue
+    }
     out[name] = { primary: ok[0].name, fallback: ok.slice(1, 4).map((e) => e.name) }
   }
   const main = [...avail].sort(strongest)[0]?.name ?? ""
@@ -94,7 +113,10 @@ export function validateTable(table: RoutingTable, roster: RosterEntry[], policy
   check(table.main, "main")
   for (const [role, r] of Object.entries(table.roles)) {
     const spec = roles[role]
-    if (!spec) { errs.push(`${role}: unknown role`); continue }
+    if (!spec) {
+      errs.push(`${role}: unknown role`)
+      continue
+    }
     check(r.primary, `${role}.primary`, spec)
     r.fallback.forEach((f, i) => check(f, `${role}.fallback[${i}]`, spec))
     if (r.maxCostUsd !== undefined && !(r.maxCostUsd >= 0)) errs.push(`${role}: maxCostUsd must be >= 0`)
@@ -124,14 +146,17 @@ export function explain(role: string, table: RoutingTable, health: Health = {}, 
 }
 
 // --- main-thread proposal --------------------------------------------------
-export const tableSchema = z.object({
+const tableSchema = z.object({
   main: z.string(),
-  roles: z.record(z.string(), z.object({
-    primary: z.string(),
-    fallback: z.array(z.string()).max(5).default([]),
-    effort: z.enum(["low", "medium", "high"]).optional(),
-    maxCostUsd: z.number().nonnegative().optional(),
-  })),
+  roles: z.record(
+    z.string(),
+    z.object({
+      primary: z.string(),
+      fallback: z.array(z.string()).max(5).default([]),
+      effort: z.enum(["low", "medium", "high"]).optional(),
+      maxCostUsd: z.number().nonnegative().optional(),
+    }),
+  ),
 })
 
 /** Compatible with an AI SDK provider's generate; wire it here later. */
@@ -141,7 +166,7 @@ export function mainThreadPrompt(detected: Detected, roster: RosterEntry[], role
   const avail = roster.filter((e) => isAvailable(e, detected))
   return {
     instructions: [
-      "You assign AI models to the roles of a software team. Reply with JSON only: {\"main\": name, \"roles\": {role: {\"primary\": name, \"fallback\": [names], \"effort\"?: \"low\"|\"medium\"|\"high\", \"maxCostUsd\"?: number}}}.",
+      'You assign AI models to the roles of a software team. Reply with JSON only: {"main": name, "roles": {role: {"primary": name, "fallback": [names], "effort"?: "low"|"medium"|"high", "maxCostUsd"?: number}}}.',
       "Use ONLY profile names from the roster below. Never write URLs, keys or providers.",
       "Hard limits (a violating table is discarded): build roles only on sandboxed harnesses; sensitive roles only on top tier; private roles only on privateOk profiles.",
       `Relaxed limits: ${policy.allowUnsafe.join(", ") || "none"}.`,
@@ -155,7 +180,14 @@ export function mainThreadPrompt(detected: Detected, roster: RosterEntry[], role
 }
 
 /** Ask the main model for a table; ANY problem (error, bad JSON, failed validation) returns planRouting's table. */
-export async function proposeTable(call: ModelCall, detected: Detected, roster: RosterEntry[], roles: Record<string, RoleSpec>, policy: Policy, signal: AbortSignal = AbortSignal.timeout(120_000)): Promise<{ table: RoutingTable; source: "main" | "default"; problems: string[] }> {
+export async function proposeTable(
+  call: ModelCall,
+  detected: Detected,
+  roster: RosterEntry[],
+  roles: Record<string, RoleSpec>,
+  policy: Policy,
+  signal: AbortSignal = AbortSignal.timeout(120_000),
+): Promise<{ table: RoutingTable; source: "main" | "default"; problems: string[] }> {
   const fallback = planRouting(detected, roster, roles, policy).table
   try {
     const { instructions, input } = mainThreadPrompt(detected, roster, roles, policy)

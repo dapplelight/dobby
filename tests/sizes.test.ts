@@ -38,5 +38,48 @@ test("a user list of any length and names replaces the shipped one; a bad list i
   writeFileSync(join(dir, "dup.json"), JSON.stringify({ sizes: [mine[0], mine[0]] }))
   const bad = loadConfig({ repo: "/nonexistent", private: join(dir, "dup.json") })
   assert.equal(bad.config.sizes.length, 4) // the shipped list stays
-  assert.ok(bad.warnings.some((w) => /sizes/.test(w)), bad.warnings.join("\n"))
+  assert.ok(
+    bad.warnings.some((w) => /sizes/.test(w)),
+    bad.warnings.join("\n"),
+  )
+})
+
+test("a project override changes one size for that project only; a bad override is dropped", async () => {
+  const { parseOverride, setSizeOverrides, actionOf, buildCap, sizeOf, sizeNames } = await import("../src/sizes.ts")
+  const [a, b] = sizeNames()
+  assert.deepEqual(parseOverride("action=split model=opus budget=8 builds=2 nope=1"), { action: "split", model: "opus", budget: 8, builds: 2 })
+  assert.deepEqual(parseOverride("action=bogus budget=-1 builds=0"), {})
+  setSizeOverrides((p) => (p === "acme" ? { [a]: { action: "ask", builds: 1, model: "opus" } } : undefined))
+  try {
+    assert.equal(actionOf(a, "acme"), "ask")
+    assert.equal(buildCap(a, "acme"), 1)
+    assert.equal(sizeOf(a, "acme")?.model, "opus")
+    assert.equal(actionOf(a, "other"), "build") // another project: the config list as is
+    assert.equal(actionOf(a), "build")
+    assert.equal(actionOf(b, "acme"), actionOf(b)) // only the named size changes
+    const { withAction } = await import("../src/sizes.ts")
+    assert.ok(withAction("ask", "acme").includes(a) && !withAction("build", "acme").includes(a)) // lists follow the project's override
+    assert.ok(withAction("build", "other").includes(a) && withAction("build").includes(a))
+  } finally {
+    setSizeOverrides(() => undefined)
+  }
+})
+
+test("dobby init copies the shipped sizes into the user's config, and keeps a list they already have", async () => {
+  const { saveSettings } = await import("../src/setup-steps.ts")
+  const f = join(mkdtempSync(join(tmpdir(), "sizes-init-")), "config.json")
+  const shipped = JSON.parse(readFileSync(new URL("../sizes.defaults.json", import.meta.url), "utf8")).sizes
+  const s = { preset: "balanced", auto: "off", deploy: "ask" } as const
+  saveSettings(s, { login: "acme", remotes: [] }, f)
+  // a new install: the ticket budget is on from the start (small 1%, medium 3%, large 8% of the week) and the weekly cap is 50%
+  const budget = { small: 1, medium: 3, large: 8 } as Record<string, number>
+  assert.deepEqual(
+    JSON.parse(readFileSync(f, "utf8")).sizes,
+    shipped.map((x: { tier: string; budget?: number }) => ({ ...x, budget: x.budget ?? budget[x.tier] })),
+  )
+  assert.equal(JSON.parse(readFileSync(f, "utf8")).pacing.weekCap, 95)
+  const mine = [{ name: "tiny", action: "build", tier: "small", estimatePct: 1, builds: 2 }]
+  writeFileSync(f, JSON.stringify({ sizes: mine }))
+  saveSettings(s, { login: "acme", remotes: [] }, f)
+  assert.deepEqual(JSON.parse(readFileSync(f, "utf8")).sizes, mine)
 })

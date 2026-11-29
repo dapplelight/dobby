@@ -9,5 +9,4 @@ export async function getStaticPaths() {
     .map((e) => ({ params: { slug: e.id.slice(config.base.length + 1) || undefined }, props: { body: e.body ?? "" } }))
 }
 
-export const GET = ({ props }: { props: { body: string } }) =>
-  new Response(props.body, { headers: { "Content-Type": "text/markdown; charset=utf-8" } })
+export const GET = ({ props }: { props: { body: string } }) => new Response(props.body, { headers: { "Content-Type": "text/markdown; charset=utf-8" } })

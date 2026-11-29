@@ -28,7 +28,10 @@ test("compareVersions: numbers as numbers, a release beats its prereleases", () 
 test("a newer version is announced once a day; status says so; same version says nothing", () => {
   const db = open(":memory:")
   const calls: string[][] = []
-  const run = (cmd: string, args: string[]) => { calls.push([cmd, ...args]); return { ok: true, out: "0.1.0-beta.3" } }
+  const run = (cmd: string, args: string[]) => {
+    calls.push([cmd, ...args])
+    return { ok: true, out: "0.1.0-beta.3" }
+  }
   const root = install("0.1.0-beta.2")
   assert.match(updateCheck(db, { run, root, now: 1e12 }), /Dobby 0\.1\.0-beta\.3 is out \(you have 0\.1\.0-beta\.2\)/)
   assert.match(updateLine(db)[0], /0\.1\.0-beta\.3 is out/)
@@ -43,7 +46,10 @@ test("a newer version is announced once a day; status says so; same version says
 test("autoUpdate installs only while nothing builds; a git checkout is never touched", async () => {
   const db = open(":memory:")
   const calls: string[][] = []
-  const run = (cmd: string, args: string[]) => { calls.push([cmd, ...args]); return { ok: true, out: "0.2.0" } }
+  const run = (cmd: string, args: string[]) => {
+    calls.push([cmd, ...args])
+    return { ok: true, out: "0.2.0" }
+  }
   const root = install("0.1.0")
   const at = new Date().toISOString()
   db.prepare("INSERT INTO tickets (project,title,status,created_at,updated_at) VALUES ('p','t','running',?,?)").run(at, at)

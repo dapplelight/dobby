@@ -4,19 +4,36 @@ import { createHash } from "node:crypto"
 import type { ProviderProfile } from "./presets.ts"
 
 export type Fetch = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
-export interface CatalogEntry { models: string[]; at: number }
-export interface CatalogStore { get(k: string): CatalogEntry | undefined; set(k: string, v: CatalogEntry): void }
-export interface CatalogResult { models: string[]; source: "live" | "cache" | "stale" | "fallback"; revalidating?: Promise<void> }
+export interface CatalogEntry {
+  models: string[]
+  at: number
+}
+export interface CatalogStore {
+  get(k: string): CatalogEntry | undefined
+  set(k: string, v: CatalogEntry): void
+}
+export interface CatalogResult {
+  models: string[]
+  source: "live" | "cache" | "stale" | "fallback"
+  revalidating?: Promise<void>
+}
 
 export const FRESH_MS = 60 * 60 * 1000
 export const STALE_MS = 7 * 24 * 60 * 60 * 1000
 
 export const fingerprint = (key: string | undefined) => (key ? createHash("sha256").update(key).digest("hex").slice(0, 16) : "nokey")
-const url = (u: string) => { try { return new URL(u) } catch { return null } }
+const url = (u: string) => {
+  try {
+    return new URL(u)
+  } catch {
+    return null
+  }
+}
 const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"])
 /** The vendor key may go to `base` only when protocol and host match the preset's, and over https unless it is localhost. */
 export function vendorHostOk(base: string, preset: string): boolean {
-  const a = url(base), b = url(preset)
+  const a = url(base),
+    b = url(preset)
   return !!a && !!b && a.protocol === b.protocol && a.host === b.host && (a.protocol === "https:" || LOCAL.has(a.hostname))
 }
 const NON_CHAT = /embed|whisper|tts|dall-e|moderation|image|audio|transcri|rerank|realtime|speech|search|guard/i
@@ -46,7 +63,15 @@ export async function fetchModels(profile: ProviderProfile, key: string | undefi
     return { got, models }
   }
   if (hit && now - hit.at < FRESH_MS) return { models: hit.models, source: "cache" }
-  if (hit && now - hit.at < STALE_MS) return { models: hit.models, source: "stale", revalidating: live().then(() => {}, () => {}) }
+  if (hit && now - hit.at < STALE_MS)
+    return {
+      models: hit.models,
+      source: "stale",
+      revalidating: live().then(
+        () => {},
+        () => {},
+      ),
+    }
   try {
     const { got, models } = await live()
     return got.length ? { models, source: "live" } : fallback()
@@ -71,7 +96,10 @@ async function listLive(profile: ProviderProfile, base: string, key: string | un
   if (!res.ok) throw new Error(`models ${res.status}`)
   const body = (await res.json()) as { data?: { id?: string }[]; models?: { name?: string; supportedGenerationMethods?: string[] }[] }
   if (profile.wire === "gemini-native") {
-    return (body.models ?? []).filter((m) => m.name && (m.supportedGenerationMethods ?? ["generateContent"]).includes("generateContent")).map((m) => m.name!.replace(/^models\//, "")).filter((id) => !NON_CHAT.test(id))
+    return (body.models ?? [])
+      .filter((m) => m.name && (m.supportedGenerationMethods ?? ["generateContent"]).includes("generateContent"))
+      .map((m) => m.name!.replace(/^models\//, ""))
+      .filter((id) => !NON_CHAT.test(id))
   }
   return (body.data ?? []).map((m) => m.id).filter((id): id is string => !!id && !NON_CHAT.test(id))
 }

@@ -3,8 +3,19 @@
 import type { FailoverReason } from "./errors.ts"
 
 export type Strategy = "fill_first" | "round_robin" | "least_used"
-export interface Cred { ref: string; uses: number; coolUntil: number; lastReason?: FailoverReason }
-export interface PoolState { provider: string; strategy: Strategy; creds: Cred[]; cursor: number; modelCool: Record<string, number> }
+interface Cred {
+  ref: string
+  uses: number
+  coolUntil: number
+  lastReason?: FailoverReason
+}
+export interface PoolState {
+  provider: string
+  strategy: Strategy
+  creds: Cred[]
+  cursor: number
+  modelCool: Record<string, number>
+}
 
 export const COOLDOWN = { auth: 5 * 60_000, rate_limit: 60 * 60_000, sole: 60_000 } as const
 
@@ -38,5 +49,4 @@ export function coolModel(s: PoolState, model: string, until: number): PoolState
   return { ...s, modelCool: { ...s.modelCool, [model]: until } }
 }
 
-export const available = (s: PoolState, now: number, model?: string) =>
-  !(model && (s.modelCool[model] ?? 0) > now) && s.creds.some((c) => c.coolUntil <= now)
+export const available = (s: PoolState, now: number, model?: string) => !(model && (s.modelCool[model] ?? 0) > now) && s.creds.some((c) => c.coolUntil <= now)

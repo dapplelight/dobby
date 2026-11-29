@@ -1,0 +1,19 @@
+name: pack-smoke
+# Release candidate check: the npm tarball installs in a clean HOME and runs dobby --help and dobby setup --dry-run.
+on:
+  pull_request:
+    paths: [package.json, bin/**, src/**, scripts/pack-smoke.sh, .github/workflows/pack-smoke.yml]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  pack-smoke:
+    runs-on: ${{ vars.CI_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }} # repo variable CI_RUNNER picks your own runner for pushes and same-repo PRs; fork PRs stay on GitHub's runners, so outside code never runs on your machine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: sh scripts/pack-smoke.sh

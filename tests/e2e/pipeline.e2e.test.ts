@@ -19,16 +19,24 @@ test("1. happy path: build, test, QA, PR with the cost comment, review, merge in
     assert.equal(w.prs().length, 1)
     assert.equal(pr.state, "MERGED")
     assert.equal(pr.head, "dobby/1")
-    assert.ok(pr.comments.some((c) => c.body.includes("<!-- dobby-cost -->")), "the cost comment is on the PR")
-    assert.ok(pr.comments.some((c) => c.body.includes("## Claude Review") && c.body.includes("✅ pass")), "the review walkthrough is on the PR")
+    assert.ok(
+      pr.comments.some((c) => c.body.includes("<!-- dobby-cost -->")),
+      "the cost comment is on the PR",
+    )
+    assert.ok(
+      pr.comments.some((c) => c.body.includes("## Claude Review") && c.body.includes("✅ pass")),
+      "the review walkthrough is on the PR",
+    )
     assert.deepEqual(w.mainLog(), ["Add a farewell helper (#1)", "Fixture app"], "one squash commit on main")
     assert.match(w.mainFile("src/farewell.js") ?? "", /Goodbye/)
     // the models: the builder on sonnet, QA on sonnet, the summary on haiku
     const model = (r: string) => w.log().find((c) => c.role === r)?.model
     assert.equal(model("build"), "sonnet")
     assert.equal(model("explain"), "haiku")
-    assert.match(w.outbox(), /✅ Merged · tally · Add a farewell helper/)
-  } finally { w.clean() }
+    assert.match(w.outbox(), /✅ Shipped · tally · Add a farewell helper/)
+  } finally {
+    w.clean()
+  }
 })
 
 test("2. the review sends it back twice, the third review passes: two fix rounds, then merged", () => {
@@ -37,18 +45,29 @@ test("2. the review sends it back twice, the third review passes: two fix rounds
     const id = w.addTicket(...TICKET)
     w.runUntilIdle({ maxSteps: 8 })
     assert.deepEqual(w.roles(), ["build", "check", "explain", "review", "build", "check", "review", "build", "check", "review"])
-    assert.deepEqual(w.sql<{ verdict: string }>("SELECT verdict FROM reviews ORDER BY at, rowid").map((r) => r.verdict), ["fail", "fail", "pass"])
+    assert.deepEqual(
+      w.sql<{ verdict: string }>("SELECT verdict FROM reviews ORDER BY at, rowid").map((r) => r.verdict),
+      ["fail", "fail", "pass"],
+    )
     // the two fix rounds are tickets on the PR branch; the original ticket ships when the last review passes
     const fixes = w.sql<{ id: number; onto: string; status: string; title: string }>("SELECT id, onto, status, title FROM tickets WHERE onto IS NOT NULL ORDER BY id")
-    assert.deepEqual(fixes.map((f) => [f.onto, f.status]), [["dobby/1", "shipped"], ["dobby/1", "shipped"]])
+    assert.deepEqual(
+      fixes.map((f) => [f.onto, f.status]),
+      [
+        ["dobby/1", "shipped"],
+        ["dobby/1", "shipped"],
+      ],
+    )
     assert.equal(w.ticket(id).status, "shipped")
     assert.equal(w.prs().length, 1, "fix rounds push to the same PR, no new PR")
     assert.equal(w.prs()[0].state, "MERGED")
     assert.match(w.mainFile("src/farewell.js") ?? "", /Goodbye, \$\{name\}!/, "the last fix is what landed")
     assert.equal(w.mainLog().length, 2)
-    assert.match(w.outbox(), /Review found issues; they were fixed automatically, then it passed/)
+    assert.match(w.outbox(), /Shipped · tally · Add a farewell helper[\s\S]*2 review fixes/)
     assert.equal(w.kv("automerge:acme/tally#1"), undefined, "the wait is cleared once it merged")
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("3. QA fails once, the engineer fixes it, QA passes: merged", () => {
@@ -65,7 +84,9 @@ test("3. QA fails once, the engineer fixes it, QA passes: merged", () => {
     assert.equal(builds[0].resume, undefined)
     assert.equal(builds[1].resume, "fake-build-0")
     assert.match(w.mainFile("src/farewell.js") ?? "", /friend/)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("4. the build never passes the tests: out of builds, the ticket fails, its branch stays, nothing merges", () => {
@@ -83,5 +104,7 @@ test("4. the build never passes the tests: out of builds, the ticket fails, its 
     assert.match(w.git(w.repo, "branch", "--list", "dobby/1"), /dobby\/1/, "the branch is kept for the owner")
     assert.match(t.note ?? "", /^needs you: the same failure came back: .*Verify failed/s, "the same failure twice goes to the owner, not to another round")
     assert.equal(w.roles().filter((r) => r === "build").length, 2, "two builds, then it stops")
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })

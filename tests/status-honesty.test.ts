@@ -15,7 +15,8 @@ const { installJobs, LISTENER_SKIPPED } = await import("../src/jobs.ts")
 const { pipelineChecks } = await import("../src/health.ts")
 const { buildBrief, briefMarkdown } = await import("../src/brief.ts")
 
-const NOW = Date.parse("2026-10-27T10:00:00Z"), WEEK = new Date(NOW - 7 * 86_400_000).toISOString()
+const NOW = Date.parse("2026-10-27T10:00:00Z"),
+  WEEK = new Date(NOW - 7 * 86_400_000).toISOString()
 const mk = (db: any, status: string, updated = new Date(NOW).toISOString(), title = "Add a thing") => {
   const { id } = addTicket(db, { project: "tally", title })
   setTicket(db, id, { status })
@@ -25,21 +26,27 @@ const mk = (db: any, status: string, updated = new Date(NOW).toISOString(), titl
 
 test("#382 status: no tick ever and no tick job says how to fix it", () => {
   const db = open(":memory:")
-  assert.match(statusText(db, NOW), /Last tick unknown: no tick job is installed\. Run dobby start in a terminal, or dobby jobs install/)
+  assert.match(statusText(db, NOW), /Last check for new work: unknown: no tick job is installed\. Run dobby start in a terminal, or dobby jobs install/)
   db.prepare("INSERT INTO kv VALUES ('tick:last', ?)").run(String(NOW - 1000))
   assert.doesNotMatch(statusText(db, NOW), /no tick job/)
-  assert.equal(tickRuns(open(":memory:"), NOW, () => false), false)
-  assert.equal(tickRuns(open(":memory:"), NOW, () => true), true)
+  assert.equal(
+    tickRuns(open(":memory:"), NOW, () => false),
+    false,
+  )
+  assert.equal(
+    tickRuns(open(":memory:"), NOW, () => true),
+    true,
+  )
 })
 
 test("#382 status and list: a running ticket with no change for 7 days is marked stuck", () => {
   const db = open(":memory:")
   const id = mk(db, "running", WEEK)
-  assert.match(statusText(db, NOW), /Building now \(1\): Add a thing \(Stuck: no change for \d+d\)/)
-  assert.match(listText(db), new RegExp(`#${id}\\n    Stuck: no change for \\d+d`))
+  assert.match(statusText(db, NOW, undefined, undefined, true), /Building now \(1\): Add a thing \(Stuck: no change for \d+d\)/)
+  assert.match(listText(db), new RegExp(`ticket ${id}, \\d+d\\)\\n    Stuck: no change for \\d+d`))
   const fresh = open(":memory:")
   mk(fresh, "running", new Date(NOW - 60_000).toISOString())
-  assert.doesNotMatch(statusText(fresh, NOW), /Stuck/)
+  assert.doesNotMatch(statusText(fresh, NOW, undefined, undefined, true), /Stuck/)
 })
 
 test("#382 doctor: the stuck row names the command to reset the ticket", () => {
@@ -55,7 +62,7 @@ test("#382 brief --dry agrees with status on Needs you (failed in the last 7 day
   const id = mk(db, "failed", at, "Fix the login")
   setTicket(db, id, { note: "tests failed twice" })
   db.prepare("UPDATE tickets SET updated_at=? WHERE id=?").run(at, id)
-  assert.match(statusText(db, NOW), /Needs you \(1\)/)
+  assert.match(statusText(db, NOW, undefined, undefined, true), /Needs you \(1\)/)
   const md = briefMarkdown(buildBrief(db, { done: [], waiting: [], ready: [], leads: [], health: [], spend: 0, usage: null, active: [], paused: [] }, NOW))
   assert.doesNotMatch(md, /Nothing needs you today/)
   assert.match(md, /Fix the login, tests failed twice/)
@@ -75,7 +82,7 @@ test("#382 list: an empty queue says so when paused", () => {
   const db = open(":memory:")
   assert.equal(listText(db), "nothing open")
   setPause(db, { all: true }, true, "me")
-  assert.match(listText(db), /^nothing open\n⏸ Paused: /)
+  assert.match(listText(db), /^nothing open\nPaused: /)
 })
 
 test("#382 list and show: a ready ticket held by the cap says Waiting: cap", async () => {
@@ -85,7 +92,7 @@ test("#382 list and show: a ready ticket held by the cap says Waiting: cap", asy
   assert.match(await showText(db, id, "short"), /note: -/)
   db.prepare("INSERT INTO kv VALUES ('cap:blocked-since', '1')").run()
   db.prepare("INSERT INTO kv VALUES ('cap:why', ?)").run("5-hour window at 82% (pace cap 70%)")
-  assert.match(listText(db), /Ready \(1\)\n.*#\d+\n    Waiting: cap \(5-hour window at 82%/)
+  assert.match(listText(db), /Ready \(1\)\n.*ticket \d+.*\n    Waiting: cap \(5-hour window at 82%/)
   assert.match(await showText(db, id, "short"), /note: Waiting: cap \(5-hour window at 82%/)
   assert.match(listView([{ id: 1, status: "ready", project: "t", title: "x", note: null, updated_at: new Date(NOW).toISOString() }], NOW, 10, "cap"), /Waiting: cap/)
 })
@@ -94,8 +101,14 @@ test("#381 install: no listener when Discord is not set up, and the row says wha
   const calls: string[] = []
   const run = (c: string, a: string[]) => (calls.push(`${c} ${a.join(" ")}`), { ok: true, out: "" })
   const rows = installJobs({ bin: "/b", home: dir, uid: 1, os: "darwin", dry: true, discord: false, log: (s) => calls.push(s), run })
-  assert.deepEqual(rows.filter((r) => r.name === "listener"), [{ name: "listener", ok: true, detail: LISTENER_SKIPPED }])
-  assert.equal(calls.some((c) => /listener\.plist/.test(c)), false)
+  assert.deepEqual(
+    rows.filter((r) => r.name === "listener"),
+    [{ name: "listener", ok: true, detail: LISTENER_SKIPPED }],
+  )
+  assert.equal(
+    calls.some((c) => /listener\.plist/.test(c)),
+    false,
+  )
   assert.match(LISTENER_SKIPPED, /dobby discord/)
   const withDiscord = installJobs({ bin: "/b", home: dir, uid: 1, os: "darwin", dry: true, discord: true, log: () => {}, run })
   assert.equal(withDiscord.find((r) => r.name === "listener")!.detail, "dry run")

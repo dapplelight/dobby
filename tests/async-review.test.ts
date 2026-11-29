@@ -41,10 +41,14 @@ test("kill escalation: SIGTERM first so the child can clean up; SIGKILL after th
 
 test("pushes get the push limit (pre-push hooks run CI), other git calls 2 min; git writes in one repo queue; a lock error is retried once", async () => {
   const root = mkdtempSync(`${tmpdir()}/foreman-push-`)
-  git(root, "init", "-q", "--bare", "-b", "main", "origin.git"); git(root, "clone", "-q", `${root}/origin.git`, "repo")
+  git(root, "init", "-q", "--bare", "-b", "main", "origin.git")
+  git(root, "clone", "-q", `${root}/origin.git`, "repo")
   const repo = `${root}/repo`
-  git(repo, "config", "user.name", "t"); git(repo, "config", "user.email", "t@t")
-  writeFileSync(`${repo}/a`, "a"); git(repo, "add", "."); git(repo, "commit", "-qm", "a")
+  git(repo, "config", "user.name", "t")
+  git(repo, "config", "user.email", "t@t")
+  writeFileSync(`${repo}/a`, "a")
+  git(repo, "add", ".")
+  git(repo, "commit", "-qm", "a")
   writeFileSync(`${repo}/.git/hooks/pre-push`, "#!/bin/sh\nsleep 1\n", { mode: 0o755 })
   process.env.DOBBY_TIMEOUT_GIT_MS = "300"
   try {
@@ -57,18 +61,42 @@ test("pushes get the push limit (pre-push hooks run CI), other git calls 2 min; 
     const c = await lib.netRun("git", ["config", "foreman.test", "1"], repo)
     assert.equal(c.ok, true, c.out)
     assert.equal(git(repo, "config", "foreman.test").stdout.trim(), "1")
-  } finally { delete process.env.DOBBY_TIMEOUT_GIT_MS }
+  } finally {
+    delete process.env.DOBBY_TIMEOUT_GIT_MS
+  }
   const order: string[] = []
   const m = lib.keyedMutex()
-  await Promise.all([m("r", async () => { order.push("a+"); await lib.sleep(50); order.push("a-") }), m("r", async () => { order.push("b+"); order.push("b-") }), m("other", async () => { order.push("o") })])
+  await Promise.all([
+    m("r", async () => {
+      order.push("a+")
+      await lib.sleep(50)
+      order.push("a-")
+    }),
+    m("r", async () => {
+      order.push("b+")
+      order.push("b-")
+    }),
+    m("other", async () => {
+      order.push("o")
+    }),
+  ])
   assert.ok(order.indexOf("a-") < order.indexOf("b+") && order.indexOf("o") < order.indexOf("a-"))
 })
 
 test("semaphore: at most n at once (installs/verifies, button children), waits logged, a failing job frees its slot", async () => {
   const logs: string[] = []
   const sem = lib.semaphore(2, (m) => logs.push(m))
-  let now = 0, max = 0
-  const job = (fail = false) => async () => { now++; max = Math.max(max, now); await lib.sleep(30); now--; if (fail) throw new Error("x") }
+  let now = 0,
+    max = 0
+  const job =
+    (fail = false) =>
+    async () => {
+      now++
+      max = Math.max(max, now)
+      await lib.sleep(30)
+      now--
+      if (fail) throw new Error("x")
+    }
   await Promise.allSettled([sem("verify a", job(true)), sem("verify b", job()), sem("verify c", job()), sem("verify d", job())])
   assert.equal(max, 2)
   assert.equal(logs.length, 2)
@@ -95,9 +123,12 @@ test("startup sweep: -rebase worktrees over an hour old are removed and unregist
   const root = mkdtempSync(`${tmpdir()}/foreman-sweep-`)
   git(root, "init", "-q", "-b", "main", "repo")
   const repo = `${root}/repo`
-  git(repo, "config", "user.name", "t"); git(repo, "config", "user.email", "t@t"); git(repo, "commit", "-q", "--allow-empty", "-m", "a")
+  git(repo, "config", "user.name", "t")
+  git(repo, "config", "user.email", "t@t")
+  git(repo, "commit", "-q", "--allow-empty", "-m", "a")
   mkdirSync(`${root}/wt`)
-  git(repo, "worktree", "add", "-q", "--detach", `${root}/wt/tally-1-rebase`); git(repo, "worktree", "add", "-q", "--detach", `${root}/wt/tally-2-rebase`)
+  git(repo, "worktree", "add", "-q", "--detach", `${root}/wt/tally-1-rebase`)
+  git(repo, "worktree", "add", "-q", "--detach", `${root}/wt/tally-2-rebase`)
   const old = new Date(Date.now() - 2 * 3600_000)
   utimesSync(`${root}/wt/tally-1-rebase`, old, old)
   assert.deepEqual(lib.sweepRebaseWorktrees(`${root}/wt`), ["tally-1-rebase"])
@@ -108,13 +139,15 @@ test("startup sweep: -rebase worktrees over an hour old are removed and unregist
 
 test("health fixes: idle counts only takeable work and not while the budget window is paused; tick heartbeat; running with a live tick; told after a good send", async () => {
   const { pipelineChecks, pipelineWatch } = await import("../src/health.ts")
-  const T = Date.parse("2026-10-20T10:00:00Z"), H = 3600_000
+  const T = Date.parse("2026-10-20T10:00:00Z"),
+    H = 3600_000
   const home = mkdtempSync(`${tmpdir()}/foreman-health2-`)
   const env = { now: T, dir: home, freeGb: () => 100, projects: { tally: { paused: false }, shopfront: { paused: true } } as Record<string, { paused: boolean }> }
   const get = (db: ReturnType<typeof open>) => Object.fromEntries(pipelineChecks(db, env).map((x) => [x.check, x]))
   const db = open(":memory:")
   logRun(db, { project: "tally", kind: "build", ok: true }, new Date(T - 3 * H).toISOString())
-  addTicket(db, { project: "tally", title: "big", size: "L" }); addTicket(db, { project: "shopfront", title: "paused app" })
+  addTicket(db, { project: "tally", title: "big", size: "L" })
+  addTicket(db, { project: "shopfront", title: "paused app" })
   assert.equal(get(db).idle.ok, true) // an L ticket and a paused project's ticket are not takeable
   const t = addTicket(db, { project: "tally", title: "small" }).id
   assert.equal(get(db).idle.ok, false)
@@ -135,27 +168,45 @@ test("health fixes: idle counts only takeable work and not while the budget wind
   db.prepare("DELETE FROM kv WHERE k='lock'").run()
   let tries = 0
   assert.deepEqual((await pipelineWatch(db, async () => (tries++, false), env)).sent, [])
-  const w2 = await pipelineWatch(db, async () => { tries++; return true }, env)
+  const w2 = await pipelineWatch(
+    db,
+    async () => {
+      tries++
+      return true
+    },
+    env,
+  )
   assert.ok(w2.sent.length > 0 && tries > w2.sent.length)
   assert.deepEqual((await pipelineWatch(db, async () => true, env)).sent, [])
 })
 
 test("prune: review threads idle 7 days and ship subgraph rows go (newest top-level kept); declined board keys stay 90 days; failed prcheck goes; vacuum monthly when idle", () => {
   const db = open(":memory:")
-  const T = Date.parse("2026-10-20T10:00:00Z"), D = 86_400_000
+  const T = Date.parse("2026-10-20T10:00:00Z"),
+    D = 86_400_000
   const id = addTicket(db, { project: "p", title: "a" }).id
   db.prepare("UPDATE tickets SET status='shipped', updated_at=? WHERE id=?").run(new Date(T - 8 * D).toISOString(), id)
-  db.prepare("INSERT INTO reviews (repo,pr,sha,verdict,at) VALUES ('ownerdev/tally', 7, 'aaaaaaa', 'pass', ?), ('ownerdev/my-app', 8, 'bbbbbbb', 'pass', ?)").run(new Date(T - 9 * D).toISOString(), new Date(T - D).toISOString())
+  db.prepare("INSERT INTO reviews (repo,pr,sha,verdict,at) VALUES ('ownerdev/tally', 7, 'aaaaaaa', 'pass', ?), ('ownerdev/my-app', 8, 'bbbbbbb', 'pass', ?)").run(
+    new Date(T - 9 * D).toISOString(),
+    new Date(T - D).toISOString(),
+  )
   const g = new Database(":memory:")
-  g.exec("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, parent_checkpoint_id TEXT, type TEXT, checkpoint BLOB, metadata BLOB); CREATE TABLE writes (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)")
+  g.exec(
+    "CREATE TABLE checkpoints (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, parent_checkpoint_id TEXT, type TEXT, checkpoint BLOB, metadata BLOB); CREATE TABLE writes (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)",
+  )
   const add = (t: string, ns: string, c: string) => g.prepare("INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id) VALUES (?, ?, ?)").run(t, ns, c)
-  for (const t of [`ticket-${id}`, "review-tally-7-aaaaaaa", "review-my-app-8-bbbbbbb"]) { add(t, "", "c1"); add(t, "", "c2") }
+  for (const t of [`ticket-${id}`, "review-tally-7-aaaaaaa", "review-my-app-8-bbbbbbb"]) {
+    add(t, "", "c1")
+    add(t, "", "c2")
+  }
   add(`ticket-${id}`, "ship:1234", "c9")
   pruneCheckpoints(db, g, T)
   const left = (g.prepare("SELECT thread_id||'/'||checkpoint_ns||'/'||checkpoint_id x FROM checkpoints ORDER BY x").all() as { x: string }[]).map((r) => r.x)
   assert.deepEqual(left, ["review-my-app-8-bbbbbbb//c1", "review-my-app-8-bbbbbbb//c2", "review-tally-7-aaaaaaa//c2", `ticket-${id}//c2`])
   // kv: declined 40 days ago keeps its board issue (it may be revived), 100 days ago loses it; failed loses only prcheck
-  const dec = addTicket(db, { project: "p", title: "d" }).id, decOld = addTicket(db, { project: "p", title: "e" }).id, fail = addTicket(db, { project: "p", title: "f" }).id
+  const dec = addTicket(db, { project: "p", title: "d" }).id,
+    decOld = addTicket(db, { project: "p", title: "e" }).id,
+    fail = addTicket(db, { project: "p", title: "f" }).id
   db.prepare("UPDATE tickets SET status='declined', updated_at=? WHERE id=?").run(new Date(T - 40 * D).toISOString(), dec)
   db.prepare("UPDATE tickets SET status='declined', updated_at=? WHERE id=?").run(new Date(T - 100 * D).toISOString(), decOld)
   db.prepare("UPDATE tickets SET status='failed', updated_at=? WHERE id=?").run(new Date(T - 40 * D).toISOString(), fail)
@@ -165,7 +216,9 @@ test("prune: review threads idle 7 days and ship subgraph rows go (newest top-le
   assert.deepEqual(keys, [`gh:issue:${dec}`, `gh:issue:${fail}`].sort())
   // monthly vacuum: not while a tick holds the lock; once a month otherwise
   const gp = `${dir}/graph-vac.db`
-  graphSaver(gp).db.exec("CREATE TABLE IF NOT EXISTS checkpoints (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT); CREATE TABLE IF NOT EXISTS writes (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT)")
+  graphSaver(gp).db.exec(
+    "CREATE TABLE IF NOT EXISTS checkpoints (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT); CREATE TABLE IF NOT EXISTS writes (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT)",
+  )
   db.prepare("INSERT OR REPLACE INTO kv VALUES ('lock', ?)").run(String(T - 60_000))
   assert.doesNotMatch(dailyPrune(db, T, gp)!, /vacuum/)
   db.prepare("DELETE FROM kv WHERE k='lock'").run()

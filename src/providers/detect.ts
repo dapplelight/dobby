@@ -18,12 +18,7 @@ const LOCAL_PROBES: Record<string, string> = {
   lmstudio: "http://localhost:1234/v1/models",
 }
 
-export async function detect(
-  env: Record<string, string | undefined>,
-  which: Which,
-  probe: Probe,
-  runStatus?: RunStatus,
-): Promise<Detected> {
+export async function detect(env: Record<string, string | undefined>, which: Which, probe: Probe, runStatus?: RunStatus): Promise<Detected> {
   const harnesses: Detected["harnesses"] = []
   for (const h of HARNESSES) {
     const path = await which(h.bin)

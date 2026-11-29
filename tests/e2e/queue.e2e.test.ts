@@ -17,7 +17,9 @@ test("claim order: highest priority first, then a project with nothing running b
     const out = w.tick().out
     // worker 1 takes the top ticket (90). Tally is now building, so worker 2 spreads to shopfront (60) rather than tally's 50; worker 3 takes what is left
     assert.deepEqual(claimed(out), [high, other, low], out)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("a paused project and a paused ticket are skipped, the next one is taken; resume brings them back", () => {
@@ -32,10 +34,13 @@ test("a paused project and a paused ticket are skipped, the next one is taken; r
     assert.deepEqual(claimed(out), [b], out)
     assert.match(out, /\[w\d\] done after 0 ticket\(s\): nothing ready/)
     assert.match(w.dobby("pause", "status").out, /project shopfront[\s\S]*ticket #1|ticket #1[\s\S]*project shopfront/)
-    w.dobby("resume", "project", "shopfront"); w.dobby("resume", "ticket", String(a))
+    w.dobby("resume", "project", "shopfront")
+    w.dobby("resume", "ticket", String(a))
     const after = w.tick().out
     assert.deepEqual(claimed(after).sort(), [a, b, c].sort(), after)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("builders paused: the tick starts nothing until they are resumed", () => {
@@ -45,12 +50,15 @@ test("builders paused: the tick starts nothing until they are resumed", () => {
     w.dobby("pause", "builders")
     const out = w.tick().out
     assert.deepEqual(claimed(out), [])
-    assert.match(out, /stops: builders builders paused by the owner/)
+    assert.match(out, /stops: builders paused by the owner/)
+    assert.doesNotMatch(out, /builders builders/)
     assert.equal(w.ticket(id).status, "ready")
     assert.deepEqual(w.roles(), [])
     w.dobby("resume", "builders")
     assert.deepEqual(claimed(w.tick().out), [id])
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("everything paused: the tick says so and exits; the lock keeps a second tick out", () => {
@@ -65,5 +73,7 @@ test("everything paused: the tick says so and exits; the lock keeps a second tic
     const busy = w.dobby("tick")
     assert.match(busy.out, /busy: another tick is running/)
     assert.deepEqual(w.roles(), [])
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })

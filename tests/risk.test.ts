@@ -20,8 +20,10 @@ test("riskFromWords: sensitive words are high, ordinary work is medium, never lo
 
 test("triage: no Jev answer uses the words, not blanket high", async () => {
   process.env.JEV_API_KEY = "test"
-  const down = (async () => { throw new Error("offline") }) as unknown as typeof fetch
-  assert.deepEqual(await triage("Fix typo on settings page", "", undefined, down), { size: "M", risk: "medium", riskBy: "words", fromJev: false })
+  const down = (async () => {
+    throw new Error("offline")
+  }) as unknown as typeof fetch
+  assert.deepEqual(await triage("Fix typo on settings page", "", undefined, down), { size: "M", sizeBy: "default", goal: null, risk: "medium", riskBy: "words", fromJev: false })
   assert.equal((await triage("Add Stripe refunds", "", undefined, down)).risk, "high")
   process.env.JEV_API_KEY = ""
   assert.equal((await triage("Fix typo on settings page", "")).riskBy, "words") // no key at all

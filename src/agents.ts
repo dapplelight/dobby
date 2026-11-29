@@ -37,7 +37,11 @@ export type RunOpts = Parameters<typeof claude>[1]
 export type Result = { ok: boolean; text: string; reason?: string; cost?: number; agents?: number }
 export type Once = (db: DB, o: RunOpts) => Promise<Result>
 /** guarded = runs inside Dobby's sandbox + guard hook (claude native only). */
-export interface Adapter { name: string; guarded: boolean; run: Once }
+export interface Adapter {
+  name: string
+  guarded: boolean
+  run: Once
+}
 
 const DEFAULT_TIMEOUT = 45 * 60_000 // same as claudeOnce
 const UNTRUSTED_MS = 10 * 60_000 // review/check on a non-claude harness: a hung agent must not hold the PR for 45 min
@@ -47,9 +51,17 @@ const isObj = (x: unknown): x is Record<string, any> => !!x && typeof x === "obj
 // ---- which runs may leave claude ------------------------------------------------------------------
 /** Run kinds (claude() `kind`) that map to a routed role (DOBBY_ROLES). Anything else stays on claude. */
 export const KIND_ROLE: Record<string, string> = {
-  build: "builder", check: "checker", review: "reviewer", "review-chat": "reviewer", design: "designer",
+  build: "builder",
+  check: "checker",
+  review: "reviewer",
+  "review-chat": "reviewer",
+  design: "designer",
   "safety-classify": "safety-classifier",
-  pm: "product-manager", "area-pm": "area-pm", cos: "chief-of-staff", brainstorm: "brainstorm", onboard: "onboarder",
+  pm: "product-manager",
+  "area-pm": "area-pm",
+  cos: "chief-of-staff",
+  brainstorm: "brainstorm",
+  onboard: "onboarder",
 }
 /** Kinds that see untrusted PR content or publish what they write: claude only (no other harness has scoped reads yet). */
 export const UNTRUSTED_KINDS = new Set(["review", "review-chat", "check"])
@@ -72,11 +84,15 @@ function flagValues(args: string[], names: string[]): string[] | undefined {
 /** Tool entries split on commas/whitespace outside parentheses (`Bash(npm run:*)` stays one entry). */
 function toolList(values: string[]): string[] {
   const out: string[] = []
-  let cur = "", depth = 0
+  let cur = "",
+    depth = 0
   for (const ch of values.join(",")) {
     if (ch === "(") depth++
     else if (ch === ")") depth = Math.max(0, depth - 1)
-    if (depth === 0 && (ch === "," || /\s/.test(ch))) { if (cur) out.push(cur); cur = "" } else cur += ch
+    if (depth === 0 && (ch === "," || /\s/.test(ch))) {
+      if (cur) out.push(cur)
+      cur = ""
+    } else cur += ch
   }
   if (cur) out.push(cur)
   return out
@@ -87,12 +103,14 @@ const RO_TOOL = /^(Read|Grep|Glob|WebSearch|WebFetch)(\([^()]*\))?$/
 const RO_BASH = new Set(["ls", "cat", "head", "tail", "wc", "grep", "git diff", "git log", "git show", "git status", "git blame", "git ls-files"])
 const readOnly = (t: string) => {
   if (RO_TOOL.test(t)) return true
-  const cmd = t.match(/^Bash\((.+)\)$/)?.[1].replace(/(:\*| \*)$/, "").trim()
+  const cmd = t
+    .match(/^Bash\((.+)\)$/)?.[1]
+    .replace(/(:\*| \*)$/, "")
+    .trim()
   return !!cmd && !cmd.includes("*") && RO_BASH.has(cmd)
 }
 /** The owner's builder-sandbox setting puts this kind in Claude Code's OS sandbox: it runs code, so it stays on claude. */
-const sandboxed = (kind: string, env = process.env) =>
-  sandboxMode(kind, env.DOBBY_BUILDER_SANDBOX ?? readSecrets().DOBBY_BUILDER_SANDBOX, env.DOBBY_SANDBOX_ROLES, true) !== "off"
+const sandboxed = (kind: string, env = process.env) => sandboxMode(kind, env.DOBBY_BUILDER_SANDBOX ?? readSecrets().DOBBY_BUILDER_SANDBOX, env.DOBBY_SANDBOX_ROLES, true) !== "off"
 /** claude flags that widen what a run may do (or that we cannot read past): any of them keeps the run on claude. */
 const WIDENING = /^(--dangerously-skip-permissions|--permission-mode|--settings|--mcp-config|--agents)(=|$)/
 /** Deny by default: true unless `--tools ""`, or `--tools` / `--allowedTools` (`--allowed-tools`) lists only read-only entries. */
@@ -100,12 +118,16 @@ export function editsCode(o: Pick<RunOpts, "kind" | "args">, env = process.env):
   if (o.kind === "build" || sandboxed(o.kind, env)) return true
   const args = o.args ?? []
   if (args.some((a, i) => a === "--" || WIDENING.test(a) || (a === "--tools" && (i + 1 >= args.length || args[i + 1].startsWith("-"))))) return true
-  const tools = flagValues(args, ["--tools"]), allowed = flagValues(args, ["--allowedTools", "--allowed-tools"])
+  const tools = flagValues(args, ["--tools"]),
+    allowed = flagValues(args, ["--allowedTools", "--allowed-tools"])
   if (tools && toolList(tools).includes("default")) return true
   const ro = (v?: string[]) => v !== undefined && toolList(v).every(readOnly)
   return !(ro(tools) || (!!allowed && toolList(allowed).length > 0 && ro(allowed)))
 }
-export const noTools = (o: Pick<RunOpts, "args">) => { const t = flagValues(o.args ?? [], ["--tools"]); return !!t && toolList(t).length === 0 }
+export const noTools = (o: Pick<RunOpts, "args">) => {
+  const t = flagValues(o.args ?? [], ["--tools"])
+  return !!t && toolList(t).length === 0
+}
 /** Why this run must stay on claude whatever the table says, or undefined. Checked before detection or routing. */
 export const claudeOnly = (o: Pick<RunOpts, "kind" | "args" | "session">) =>
   o.session ? "resumes a session: claude only" : editsCode(o) ? "edits code: claude only (sandbox + guard hook)" : undefined
@@ -125,13 +147,24 @@ export interface Makers {
   acp?: (e: RosterEntry, bin: string, argv: string[]) => Adapter
   provider?: (e: RosterEntry) => Adapter | undefined // undefined = no ModelCall injected for it
 }
-export interface Routing { table: RoutingTable; roster: RosterEntry[]; health: Health; cfg?: Pick<ProvidersConfig, "providers" | "acp"> & Partial<Pick<ProvidersConfig, "policy">> }
+export interface Routing {
+  table: RoutingTable
+  roster: RosterEntry[]
+  health: Health
+  cfg?: Pick<ProvidersConfig, "providers" | "acp"> & Partial<Pick<ProvidersConfig, "policy">>
+}
 
 /** The adapter for `role` from the router's table. Profiles this run cannot use are skipped; nothing usable = claude native. */
 /** The caller's Claude model is a quality floor (the review gate's haiku/sonnet/opus choice): a profile below it is not used. */
 const TIER_RANK: Record<string, number> = { top: 3, mid: 2, cheap: 1, local: 0 }
 const floor = (model?: string) => (/opus/i.test(model ?? "") ? 3 : /sonnet/i.test(model ?? "") ? 2 : 0)
-export function resolveAdapter(role: string, o: Pick<RunOpts, "kind" | "args" | "session"> & { model?: string }, r: Routing, make: Makers, now = Date.now()): { adapter: Adapter; profile: string; why: string } {
+export function resolveAdapter(
+  role: string,
+  o: Pick<RunOpts, "kind" | "args" | "session"> & { model?: string },
+  r: Routing,
+  make: Makers,
+  now = Date.now(),
+): { adapter: Adapter; profile: string; why: string } {
   const stay = claudeOnly(o)
   if (stay) return { adapter: make.claude, profile: "claude-code", why: stay }
   const byName = new Map(r.roster.map((e) => [e.name, e]))
@@ -180,18 +213,44 @@ export function harnessEnv(base: NodeJS.ProcessEnv, cwd: string, keep: string[])
 // Model: the roster/table model (`default` = codex's own). Effort: the caller's, capped at high. Sessions (resume) are claude-only: dropped.
 export function codexArgs(cwd: string, outFile: string, model: string, effort?: string): string[] {
   const eff = effort && (["low", "medium", "high"].includes(effort) ? effort : ["xhigh", "max"].includes(effort) ? "high" : undefined)
-  return ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-c", "mcp_servers={}",
-    ...(eff ? ["-c", `model_reasoning_effort="${eff}"`] : []), "--color", "never", "--json", "--cd", cwd,
-    "--output-last-message", outFile, ...(model && model !== "default" ? ["--model", model] : []), "-"]
+  return [
+    "exec",
+    "--sandbox",
+    "read-only",
+    "--skip-git-repo-check",
+    "--ephemeral",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "-c",
+    "mcp_servers={}",
+    ...(eff ? ["-c", `model_reasoning_effort="${eff}"`] : []),
+    "--color",
+    "never",
+    "--json",
+    "--cd",
+    cwd,
+    "--output-last-message",
+    outFile,
+    ...(model && model !== "default" ? ["--model", model] : []),
+    "-",
+  ]
 }
 /** Tokens from `codex exec --json` (turn.completed usage events), summed; cost from the roster's price per Mtok. */
 export function codexUsage(out: string, e: Pick<RosterEntry, "costPerMtok">) {
-  let input_tokens = 0, output_tokens = 0, cache_read = 0
+  let input_tokens = 0,
+    output_tokens = 0,
+    cache_read = 0
   for (const line of out.split("\n")) {
     let m: unknown
-    try { m = JSON.parse(line) } catch { continue }
+    try {
+      m = JSON.parse(line)
+    } catch {
+      continue
+    }
     if (!isObj(m) || m.type !== "turn.completed" || !isObj(m.usage)) continue
-    input_tokens += Number(m.usage.input_tokens) || 0; output_tokens += Number(m.usage.output_tokens) || 0; cache_read += Number(m.usage.cached_input_tokens) || 0
+    input_tokens += Number(m.usage.input_tokens) || 0
+    output_tokens += Number(m.usage.output_tokens) || 0
+    cache_read += Number(m.usage.cached_input_tokens) || 0
   }
   return { input_tokens, output_tokens, cache_read, cost_usd: (input_tokens * e.costPerMtok.input + output_tokens * e.costPerMtok.output) / 1e6 }
 }
@@ -202,18 +261,42 @@ export const keysFor = (provider: string, cfg?: Pick<ProvidersConfig, "providers
 export function codexAdapter(e: RosterEntry, bin = "codex", keys = keysFor("codex-cli")): Adapter {
   const keep = [...keys, "CODEX_HOME"] // CODEX_HOME = where its own login lives, not a key
   return {
-    name: "codex-cli", guarded: false,
+    name: "codex-cli",
+    guarded: false,
     run: async (db, o) => {
       const cwd = o.cwd ?? process.cwd()
       const dir = mkdtempSync(join(tmpdir(), "dobby-codex-"))
       const t0 = Date.now()
-      const r = await runAsync(bin, codexArgs(cwd, join(dir, "last.txt"), e.model, o.effort), { cwd, env: harnessEnv(process.env, cwd, keep), timeoutMs: harnessTimeout(o), input: o.prompt, keep: 256 * 1024, all: true })
-      let text = ""
-      try { text = readFileSync(join(dir, "last.txt"), "utf8").trim() } catch {}
-      rmSync(dir, { recursive: true, force: true })
+      let r: Awaited<ReturnType<typeof runAsync>>,
+        text = ""
+      try {
+        r = await runAsync(bin, codexArgs(cwd, join(dir, "last.txt"), e.model, o.effort), {
+          cwd,
+          env: harnessEnv(process.env, cwd, keep),
+          timeoutMs: harnessTimeout(o),
+          input: o.prompt,
+          keep: 256 * 1024,
+          all: true,
+        })
+        try {
+          text = readFileSync(join(dir, "last.txt"), "utf8").trim()
+        } catch {}
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
       const ok = r.ok && !!text
       // Fixed reason codes only: codex's own output may echo the prompt, paths or PR text (and must never read as Claude signed out).
-      const reason = ok ? undefined : r.timedOut && o.stallMs ? "stalled" : r.timedOut ? "codex: timed out" : !r.ok ? (/not logged in|login required|unauthori[sz]ed|401/i.test(r.out) ? "codex: not signed in" : "codex: exited with an error") : "codex: no answer"
+      const reason = ok
+        ? undefined
+        : r.timedOut && o.stallMs
+          ? "stalled"
+          : r.timedOut
+            ? "codex: timed out"
+            : !r.ok
+              ? /not logged in|login required|unauthori[sz]ed|401/i.test(r.out)
+                ? "codex: not signed in"
+                : "codex: exited with an error"
+              : "codex: no answer"
       logRun(db, { project: o.project, kind: o.kind, ticket: o.ticket, model: `codex:${e.model}`, ok, reason, duration_ms: Date.now() - t0, ...codexUsage(r.out, e) })
       return { ok, text, reason }
     },
@@ -224,8 +307,19 @@ export function codexAdapter(e: RosterEntry, bin = "codex", keys = keysFor("code
 // We offer no client capabilities (no fs, no terminal), so fs/* and terminal/* requests get "method not found". Any line that is
 // not JSON-RPC 2.0, an unknown notification, an unknown session update, a reply to an id we never sent, or a wrong sessionId
 // ends the run and kills the agent's process group. Docs: https://agentclientprotocol.com/protocol/overview
-const UPDATES = new Set(["user_message_chunk", "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan",
-  "available_commands_update", "current_mode_update", "config_option_update", "session_info_update", "usage_update"])
+const UPDATES = new Set([
+  "user_message_chunk",
+  "agent_message_chunk",
+  "agent_thought_chunk",
+  "tool_call",
+  "tool_call_update",
+  "plan",
+  "available_commands_update",
+  "current_mode_update",
+  "config_option_update",
+  "session_info_update",
+  "usage_update",
+])
 /** Errors whose message is ours (fixed text): the only ones that reach a run's reason or the log. */
 class AcpError extends Error {}
 const STOPS = new Set(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"])
@@ -233,14 +327,30 @@ const MAX_LINE = 8 * 1024 * 1024
 const MAX_TEXT = 1024 * 1024 // the answer itself
 const MAX_TOTAL = 32 * 1024 * 1024 // everything the agent may send in one run
 
-export interface AcpOpts { cwd: string; env: NodeJS.ProcessEnv; prompt: string; timeoutMs: number; requestMs?: number; permit: (toolCall: unknown) => boolean }
+export interface AcpOpts {
+  cwd: string
+  env: NodeJS.ProcessEnv
+  prompt: string
+  timeoutMs: number
+  requestMs?: number
+  permit: (toolCall: unknown) => boolean
+}
 type Usage = { input_tokens?: number; output_tokens?: number; cache_read?: number; cost_usd?: number }
 export function acpRun(bin: string, argv: string[], o: AcpOpts): Promise<Result & { timedOut?: boolean; usage?: Usage }> {
   return new Promise((done) => {
     let p: ReturnType<typeof spawn>
-    try { p = spawn(bin, argv, { cwd: o.cwd, env: o.env, detached: true, stdio: ["pipe", "pipe", "pipe"] }) } catch { return done({ ok: false, text: "", reason: "acp: spawn failed" }) }
+    try {
+      p = spawn(bin, argv, { cwd: o.cwd, env: o.env, detached: true, stdio: ["pipe", "pipe", "pipe"] })
+    } catch {
+      return done({ ok: false, text: "", reason: "acp: spawn failed" })
+    }
     if (p.pid) trackGroup(p.pid) // lib stops it if Dobby itself exits or is signalled
-    let finished = false, text = "", buf = "", total = 0, nextId = 1, sessionId: string | undefined
+    let finished = false,
+      text = "",
+      buf = "",
+      total = 0,
+      nextId = 1,
+      sessionId: string | undefined
     const usage: Usage = {}
     const pending = new Map<number, { method: string; ok: (v: unknown) => void; no: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
     const finish = (r: Result & { timedOut?: boolean; usage?: Usage }) => {
@@ -248,20 +358,25 @@ export function acpRun(bin: string, argv: string[], o: AcpOpts): Promise<Result 
       finished = true
       clearTimeout(overall)
       for (const x of pending.values()) clearTimeout(x.timer)
-      try { process.kill(-p.pid!, "SIGKILL") } catch {} // the agent and anything it started
+      try {
+        process.kill(-p.pid!, "SIGKILL")
+      } catch {} // the agent and anything it started
       if (p.pid) untrackGroup(p.pid)
       done(Object.keys(usage).length ? { ...r, usage } : r)
     }
     const fail = (reason: string, timedOut = false) => finish({ ok: false, text, reason, ...(timedOut ? { timedOut } : {}) })
     const overall = setTimeout(() => fail("timed out", true), o.timeoutMs)
-    const send = (m: object) => { if (!finished) p.stdin!.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n") }
-    const request = (method: string, params: object, ms?: number) => new Promise<unknown>((ok, no) => {
-      const id = nextId++
-      // setup requests only: a setup timeout is a broken agent, not a stall (claude() must not read it as one)
-      const timer = ms ? setTimeout(() => fail(`ACP setup: ${method} got no answer in ${Math.round(ms / 1000)} s`), ms) : undefined
-      pending.set(id, { method, ok, no, timer })
-      send({ id, method, params })
-    })
+    const send = (m: object) => {
+      if (!finished) p.stdin!.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n")
+    }
+    const request = (method: string, params: object, ms?: number) =>
+      new Promise<unknown>((ok, no) => {
+        const id = nextId++
+        // setup requests only: a setup timeout is a broken agent, not a stall (claude() must not read it as one)
+        const timer = ms ? setTimeout(() => fail(`ACP setup: ${method} got no answer in ${Math.round(ms / 1000)} s`), ms) : undefined
+        pending.set(id, { method, ok, no, timer })
+        send({ id, method, params })
+      })
 
     const onRequest = (id: unknown, method: string, params: unknown) => {
       if (method !== "session/request_permission") return send({ id, error: { code: -32601, message: `method not found: ${method}` } })
@@ -286,7 +401,11 @@ export function acpRun(bin: string, argv: string[], o: AcpOpts): Promise<Result 
     }
     const onLine = (line: string) => {
       let m: unknown
-      try { m = JSON.parse(line) } catch { return fail("protocol: not JSON") }
+      try {
+        m = JSON.parse(line)
+      } catch {
+        return fail("protocol: not JSON")
+      }
       if (!isObj(m) || m.jsonrpc !== "2.0") return fail("protocol: not JSON-RPC 2.0")
       if (typeof m.method === "string") return "id" in m ? onRequest(m.id, m.method, m.params) : onNotification(m.method, m.params)
       const w = typeof m.id === "number" ? pending.get(m.id) : undefined
@@ -323,8 +442,13 @@ export function acpRun(bin: string, argv: string[], o: AcpOpts): Promise<Result 
       const r = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: o.prompt }] }) // the overall timeout governs
       const stop = isObj(r) ? r.stopReason : undefined
       const u = isObj(r) && isObj(r.usage) ? r.usage : undefined // optional in the spec: token counts for this turn
-      if (u) for (const [k, from] of [["input_tokens", "inputTokens"], ["output_tokens", "outputTokens"], ["cache_read", "cachedReadTokens"]] as const)
-        if (typeof u[from] === "number") usage[k] = u[from]
+      if (u)
+        for (const [k, from] of [
+          ["input_tokens", "inputTokens"],
+          ["output_tokens", "outputTokens"],
+          ["cache_read", "cachedReadTokens"],
+        ] as const)
+          if (typeof u[from] === "number") usage[k] = u[from]
       finish(stop === "end_turn" ? { ok: true, text } : { ok: false, text, reason: `stopped: ${STOPS.has(stop as string) ? stop : "other"}` })
     })().catch((e: Error) => fail(e instanceof AcpError ? e.message : "acp: error"))
   })
@@ -334,28 +458,54 @@ export function acpRun(bin: string, argv: string[], o: AcpOpts): Promise<Result 
  *  a directory: a search over a tree would cover .env and the like). execute: the role's Bash allowlist
  *  through the guard hook's rules, then policy.ts `command` rules (deny/ask = no). Everything else (edit, delete, move, fetch...): no. */
 const SECRET_PATH = /(^|\/)(\.env[^/]*|secrets\.env|\.ssh|\.config|\.aws|\.netrc|\.npmrc|\.git-credentials|\.git\/config)(\/|$)/
-const isFile = (p: string) => { try { return statSync(p).isFile() } catch { return false } }
+const isFile = (p: string) => {
+  try {
+    return statSync(p).isFile()
+  } catch {
+    return false
+  }
+}
 export function permit(toolCall: unknown, ctx: { cwd: string; bash: string[]; wtRoot?: string; branch?: () => string }): boolean {
   if (!isObj(toolCall)) return false
   if (toolCall.kind === "think") return true
   if (toolCall.kind === "read" || toolCall.kind === "search") {
     const paths = Array.isArray(toolCall.locations) ? toolCall.locations.map((l: unknown) => (isObj(l) && typeof l.path === "string" ? l.path : "")) : []
-    const real = (p: string) => { try { return realpathSync(p) } catch { return p } } // a symlink out of the repo counts as out
+    const real = (p: string) => {
+      try {
+        return realpathSync(p)
+      } catch {
+        return p
+      }
+    } // a symlink out of the repo counts as out
     const roots = [...new Set([ctx.cwd, real(ctx.cwd)])]
-    return paths.length > 0 && paths.every((p: string) => {
-      if (!p) return false
-      const abs = real(resolvePath(ctx.cwd, p))
-      return isFile(abs) && roots.some((root) => {
-        const rel = relative(root, abs)
-        return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) && !SECRET_PATH.test(rel)
+    return (
+      paths.length > 0 &&
+      paths.every((p: string) => {
+        if (!p) return false
+        const abs = real(resolvePath(ctx.cwd, p))
+        return (
+          isFile(abs) &&
+          roots.some((root) => {
+            const rel = relative(root, abs)
+            return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) && !SECRET_PATH.test(rel)
+          })
+        )
       })
-    })
+    )
   }
   if (toolCall.kind === "execute") {
     const c = isObj(toolCall.rawInput) ? toolCall.rawInput.command : undefined
     const cmd = typeof c === "string" ? c : Array.isArray(c) && c.every((x) => typeof x === "string") ? c.join(" ") : undefined
     if (!cmd) return false
-    const g = guardDecide(cmd, { cwd: ctx.cwd, wtRoot: ctx.wtRoot ?? ctx.cwd, home: homedir(), dobbyRoot: ROOT.replace(/\/$/, ""), dataDir: process.env.DOBBY_DIR || `${homedir()}/.local/share/dobby`, branch: ctx.branch ?? (() => ""), allow: ctx.bash })
+    const g = guardDecide(cmd, {
+      cwd: ctx.cwd,
+      wtRoot: ctx.wtRoot ?? ctx.cwd,
+      home: homedir(),
+      dobbyRoot: ROOT.replace(/\/$/, ""),
+      dataDir: process.env.DOBBY_DIR || `${homedir()}/.local/share/dobby`,
+      branch: ctx.branch ?? (() => ""),
+      allow: ctx.bash,
+    })
     return !!g.allow && policyDecide("command", cmd).action === "allow"
   }
   return false
@@ -388,20 +538,42 @@ export function acpHarden(e: Pick<RosterEntry, "provider" | "model">, dir: strin
 
 export function acpAdapter(e: RosterEntry, bin: string, argv: string[], keep = keysFor(e.provider)): Adapter {
   return {
-    name: e.provider, guarded: false,
+    name: e.provider,
+    guarded: false,
     run: async (db, o) => {
       const cwd = o.cwd ?? process.cwd()
       const t0 = Date.now()
       const bash = acpBash(o.args ?? []) // from --tools itself, never --allowedTools alone
       const g = gitCtx(cwd)
       const dir = mkdtempSync(join(tmpdir(), "dobby-acp-"))
-      const h = acpHarden(e, dir, bash.length > 0)
-      // Sessions (resume) and effort are claude-only and dropped here: ACP has no effort setting; each run is a fresh session.
-      const r = await acpRun(bin, [...argv, ...h.args], { cwd, env: { ...harnessEnv(process.env, cwd, keep), ...h.env }, prompt: o.prompt, timeoutMs: harnessTimeout(o), permit: (tc) => permit(tc, { cwd, bash, ...g }) })
-        .finally(() => rmSync(dir, { recursive: true, force: true }))
+      let r: Awaited<ReturnType<typeof acpRun>>
+      try {
+        const h = acpHarden(e, dir, bash.length > 0)
+        // Sessions (resume) and effort are claude-only and dropped here: ACP has no effort setting; each run is a fresh session.
+        r = await acpRun(bin, [...argv, ...h.args], {
+          cwd,
+          env: { ...harnessEnv(process.env, cwd, keep), ...h.env },
+          prompt: o.prompt,
+          timeoutMs: harnessTimeout(o),
+          permit: (tc) => permit(tc, { cwd, bash, ...g }),
+        })
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
       const reason = r.timedOut && o.stallMs ? "stalled" : r.reason
-      logRun(db, { project: o.project, kind: o.kind, ticket: o.ticket, model: `acp:${e.name}`, ok: r.ok, reason, duration_ms: Date.now() - t0, ...r.usage,
-        ...(r.usage?.cost_usd === undefined && r.usage?.input_tokens !== undefined ? { cost_usd: ((r.usage.input_tokens ?? 0) * e.costPerMtok.input + (r.usage.output_tokens ?? 0) * e.costPerMtok.output) / 1e6 } : {}) })
+      logRun(db, {
+        project: o.project,
+        kind: o.kind,
+        ticket: o.ticket,
+        model: `acp:${e.name}`,
+        ok: r.ok,
+        reason,
+        duration_ms: Date.now() - t0,
+        ...r.usage,
+        ...(r.usage?.cost_usd === undefined && r.usage?.input_tokens !== undefined
+          ? { cost_usd: ((r.usage.input_tokens ?? 0) * e.costPerMtok.input + (r.usage.output_tokens ?? 0) * e.costPerMtok.output) / 1e6 }
+          : {}),
+      })
       return { ok: r.ok, text: r.text, reason }
     },
   }
@@ -411,18 +583,32 @@ export function acpAdapter(e: RosterEntry, bin: string, argv: string[], keep = k
 /** Owner-supplied: a ModelCall for a roster profile (e.g. an AI SDK provider's generate), or undefined to skip it. */
 export type ProviderCalls = (e: RosterEntry) => ModelCall | undefined
 let providerCalls: ProviderCalls | undefined
-export const setProviderCalls = (f?: ProviderCalls) => { providerCalls = f }
+export const setProviderCalls = (f?: ProviderCalls) => {
+  providerCalls = f
+}
 
 export function providerAdapter(e: RosterEntry, call: ModelCall): Adapter {
   return {
-    name: e.provider, guarded: false,
+    name: e.provider,
+    guarded: false,
     run: async (db, o) => {
       const t0 = Date.now()
       try {
         const { value, usage } = await call<string>({ schema: z.string(), instructions: "", input: o.prompt, signal: AbortSignal.timeout(harnessTimeout(o)) })
         const text = String(value ?? "").trim()
-        logRun(db, { project: o.project, kind: o.kind, ticket: o.ticket, model: `provider:${e.name}`, ok: !!text, reason: text ? undefined : "empty answer", turns: 1, duration_ms: Date.now() - t0,
-          ...(usage ? { input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, cost_usd: (usage.inputTokens * e.costPerMtok.input + usage.outputTokens * e.costPerMtok.output) / 1e6 } : {}) })
+        logRun(db, {
+          project: o.project,
+          kind: o.kind,
+          ticket: o.ticket,
+          model: `provider:${e.name}`,
+          ok: !!text,
+          reason: text ? undefined : "empty answer",
+          turns: 1,
+          duration_ms: Date.now() - t0,
+          ...(usage
+            ? { input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, cost_usd: (usage.inputTokens * e.costPerMtok.input + usage.outputTokens * e.costPerMtok.output) / 1e6 }
+            : {}),
+        })
         return text ? { ok: true, text } : { ok: false, text: "", reason: "empty answer" }
       } catch (err) {
         const reason = `provider: ${(err as Error)?.name === "TimeoutError" ? "timed out" : "error"}` // fixed code: an SDK message may echo the request
@@ -444,7 +630,12 @@ function detectedNow(now = Date.now()): Promise<Detected> {
   return seen.d
 }
 
-export interface RoutedDeps { cfg?: ProvidersConfig; detected?: () => Promise<Detected>; makers?: Partial<Omit<Makers, "claude">>; log?: (m: string) => void }
+export interface RoutedDeps {
+  cfg?: ProvidersConfig
+  detected?: () => Promise<Detected>
+  makers?: Partial<Omit<Makers, "claude">>
+  log?: (m: string) => void
+}
 const COOL = "harness-cool:"
 const DAY_MS = 24 * 3600_000
 /** The runs table's model name for a profile's runs, as each adapter logs them. */
@@ -456,7 +647,9 @@ export function paced(db: DB, cfg: Pick<ProvidersConfig, "providers">, roster: R
     const es = roster.filter((e) => e.provider === id)
     if (!p.limit || id === "claude-code" || !es.length) continue
     const names = es.map(runModel)
-    const r = db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd), 0) AS s FROM runs WHERE at >= ? AND model IN (${names.map(() => "?").join(",")})`).get(new Date(now - DAY_MS).toISOString(), ...names) as { n: number; s: number }
+    const r = db
+      .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd), 0) AS s FROM runs WHERE at >= ? AND model IN (${names.map(() => "?").join(",")})`)
+      .get(new Date(now - DAY_MS).toISOString(), ...names) as { n: number; s: number }
     if ((p.limit.dailyUsd && r.s >= p.limit.dailyUsd) || (p.limit.dailyRuns && r.n >= p.limit.dailyRuns)) for (const e of es) out[e.name] = { down: true }
   }
   return out
@@ -476,8 +669,12 @@ export function routed(once: Once, deps: RoutedDeps = {}): Once {
     const log = deps.log ?? console.error
     const make: Makers = {
       claude: { name: "claude-code", guarded: true, run: once },
-      codex: (e) => codexAdapter(e, "codex", keysFor(e.provider, cfg)), acp: (e, bin, argv) => acpAdapter(e, bin, argv, keysFor(e.provider, cfg)),
-      provider: (e) => { const c = providerCalls?.(e); return c && providerAdapter(e, c) },
+      codex: (e) => codexAdapter(e, "codex", keysFor(e.provider, cfg)),
+      acp: (e, bin, argv) => acpAdapter(e, bin, argv, keysFor(e.provider, cfg)),
+      provider: (e) => {
+        const c = providerCalls?.(e)
+        return c && providerAdapter(e, c)
+      },
       ...deps.makers,
     }
     let st: Routing
@@ -489,11 +686,19 @@ export function routed(once: Once, deps: RoutedDeps = {}): Once {
       log(`agents: routing failed (${(e as Error).message}), ${o.kind} runs on claude`)
       return once(db, o)
     }
-    for (let agents = 0; ; agents++) { // ends: every failure cools its profile, so claude native comes up at the latest when all have
+    for (let agents = 0; ; agents++) {
+      // ends: every failure cools its profile, so claude native comes up at the latest when all have
       const pick = resolveAdapter(role, o, st, make)
-      if (pick.adapter.guarded) { const r = await pick.adapter.run(db, o); return agents ? { ...r, agents: agents + 1 } : r }
+      if (pick.adapter.guarded) {
+        const r = await pick.adapter.run(db, o)
+        return agents ? { ...r, agents: agents + 1 } : r
+      }
       let r: Result
-      try { r = await pick.adapter.run(db, o) } catch { r = { ok: false, text: "", reason: "adapter threw" } } // fixed code: a thrown message may carry agent text
+      try {
+        r = await pick.adapter.run(db, o)
+      } catch {
+        r = { ok: false, text: "", reason: "adapter threw" }
+      } // fixed code: a thrown message may carry agent text
       if (r.ok) return agents ? { ...r, agents: agents + 1 } : r
       const until = Date.now() + COOL_MS
       log(`agents: ${o.kind} on ${pick.profile} failed (${r.reason ?? "no answer"}); it cools ${COOL_MS / 60_000} min, trying the next profile`)

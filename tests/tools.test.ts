@@ -21,7 +21,10 @@ test("tools: everything on and found = today's agent-rules.md, byte for byte", (
 
 test("tools: defaults on for the free four, jev off unless the classifier is jev", () => {
   const c = base()
-  assert.deepEqual(TOOLS.map((t) => enabled(t, c)), [true, true, true, true, false])
+  assert.deepEqual(
+    TOOLS.map((t) => enabled(t, c)),
+    [true, true, true, true, false],
+  )
   assert.equal(enabled("jev", { ...c, safety: { ...c.safety, classifier: "jev" } }), true)
   assert.equal(enabled("graphify", { ...c, tools: { graphify: false } }), false)
 })
@@ -51,5 +54,8 @@ test("tools: dobby tools on/off edits only the tools key of the private config",
   setTool("jev", true, f)
   assert.deepEqual(JSON.parse(readFileSync(f, "utf8")), { timezone: "UTC", tools: { rtk: false, jev: true } })
   assert.throws(() => setTool("nope", true, f))
-  assert.match(toolsTable(base(), (t) => t !== "rtk"), /rtk\s+on\s+missing[^\n]*\n\s+install: brew install rtk/)
+  assert.match(
+    toolsTable(base(), (t) => t !== "rtk"),
+    /rtk\s+on\s+missing[^\n]*\n\s+install: brew install rtk/,
+  )
 })

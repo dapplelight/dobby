@@ -1,7 +1,7 @@
 /*
  * Dobby color overlay for @dapplelight/signet-docs and the landing pages.
  * Color variables only (light on :root, dark on .dark); layout, type and spacing come from the theme.
- * Values are the dashboard's Instrument theme (dashboard/src/theme/instrument.css): signal green is the only accent.
+ * Signal green is the only accent.
  */
 :root {
   --bg-base: #f6f5f1;
