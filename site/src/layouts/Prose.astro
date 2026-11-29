@@ -1,0 +1,49 @@
+---
+// Shell for the plain pages (FAQ, privacy, terms): same D look, nav and footer as the homepage, one centred reading column.
+import "@fontsource-variable/hanken-grotesk"
+import hankenLatin from "@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2?url"
+import "../styles/site.css"
+import "../styles/colors-d.css"
+import "../styles/theme-d.css"
+import "../styles/v2.css"
+import SiteNav from "../components/landing/SiteNav.astro"
+import SiteFoot from "../components/landing/SiteFoot.astro"
+import { site } from "../../facts.ts"
+const { title, description, path, ld } = Astro.props
+const url = site.url + path
+---
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{title}</title>
+  <meta name="description" content={description} />
+  <meta name="robots" content="index, follow" />
+  <meta name="color-scheme" content="light" />
+  <meta name="theme-color" content="#f6f5f1" />
+  <link rel="canonical" href={url} />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Dobby" />
+  <meta property="og:title" content={title} />
+  <meta property="og:description" content={description} />
+  <meta property="og:url" content={url} />
+  <meta property="og:image" content={site.url + "/og.png"} />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content={title} />
+  <meta name="twitter:description" content={description} />
+  {ld && <script type="application/ld+json" set:html={JSON.stringify(ld)} />}
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/site.webmanifest" />
+  <link rel="preload" href={hankenLatin} as="font" type="font/woff2" crossorigin />
+</head>
+<body class="theme-d">
+  <a class="skip" href="#top">Skip to content</a>
+  <SiteNav />
+  <main id="top" class="pp">
+    <div class="pp-in"><slot /></div>
+  </main>
+  <SiteFoot />
+</body>
+</html>

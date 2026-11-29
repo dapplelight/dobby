@@ -60,6 +60,15 @@ The first command shows why it stopped. Fix the ticket text, then queue it again
 
 If it stopped with `could not read Username for 'https://github.com'` and your GitHub access comes only from a `GH_TOKEN` variable, git has no stored login. Run `gh auth login`, then `gh auth setup-git`.
 
+## Dobby fails with a `better-sqlite3` error after install
+
+Newer npm holds back install scripts, and the database needs one. You may have seen "install scripts not yet covered by allowScripts" during install. Allow it, then reinstall.
+
+```bash title="Terminal"
+npm approve-scripts better-sqlite3
+npm i -g dobby-ai
+```
+
 ## Jobs fail after `npx dobby-ai init`
 
 The jobs need a copy that stays.

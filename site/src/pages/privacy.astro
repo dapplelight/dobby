@@ -1,0 +1,31 @@
+---
+import Prose from "../layouts/Prose.astro"
+import { repoUrl } from "../lib/faq.ts"
+---
+<Prose title="Dobby privacy: what the website and the app collect" description="What the Dobby website counts, what the app can send if you opt in, and where your code goes. No cookies, no IDs, no IP addresses." path="/privacy/">
+  <p class="eyebrow">Privacy</p>
+  <h1>Privacy</h1>
+  <p class="pp-meta">Last updated: 2026-11-29</p>
+
+  <h2>Your code</h2>
+  <p>Dobby runs on your own computer. Your code, tickets and pull requests stay on your machine and in the accounts you connect, such as GitHub and your Claude plan. Your code goes only to the AI provider you configure, through your own Claude Code. We never see it.</p>
+
+  <h2>The app</h2>
+  <p>Dobby sends nothing to us unless you say yes. Setup asks about two optional things, and both start off:</p>
+  <ul>
+    <li><b>Crash reports.</b> The error type, where it happened in Dobby's own code, and the command that failed. At most 10 a day.</li>
+    <li><b>Usage stats.</b> At most one batch a day, with rough counts and which features you use.</li>
+  </ul>
+  <p>Neither one carries your code, file paths, ticket text, prompts, usernames, emails or tokens. <code>dobby stats off</code> turns both off, and <code>dobby stats show</code> prints exactly what would be sent.</p>
+
+  <h2>This website</h2>
+  <p>The site counts four things: copies of the install command, clicks on a few buttons, whether a visit reaches Get started, and the kind of site a visit came from (search, social, GitHub or direct, never the address).</p>
+  <p>It sets no cookies, keeps no ID and stores no IP address. It stores only a total per day. Do Not Track in your browser turns it off.</p>
+
+  <h2>Where it goes</h2>
+  <p>Counts go to a small collector on Cloudflare, run by Dobby's maintainer. Records older than 180 days are deleted. We do not sell, share or rent any of it.</p>
+  <p>The full field list is in the <a href="/docs/privacy/">privacy page in the docs</a>.</p>
+
+  <h2>Contact</h2>
+  <p>Questions or a removal request: open an issue on <a href={`${repoUrl}/issues`}>GitHub</a>.</p>
+</Prose>

@@ -1,6 +1,6 @@
 # Dobby
 
-> Dobby runs Claude Code on your tickets and opens reviewed pull requests. It is in public beta.
+> Your personal AI team. Your rules. Local AI agents that turn tickets into tested, reviewed PRs. Nothing merges unless your rules allow it. Nothing goes live without your yes. It is in public beta.
 
 ## Set up with Claude Code
 
@@ -59,5 +59,6 @@ Set up Dobby for me: read and follow https://dobby.dapplelight.in/docs/agent-set
 - [Requirements](manual/requirements.md): The operating systems, tools, sign-ins and disk space Dobby needs.
 - [Where data lives](manual/data.md): Every folder and file Dobby writes on your machine, and the variables that move them.
 - [Skills](manual/skills.md): The 25 open-source skills Dobby ships: what each one does, who wrote it, which teammate uses it, and how to add, pin or turn off a skill.
+- [Privacy](manual/privacy.md): What Dobby and this website collect, what they never collect, where it goes and how to turn it off.
 - [Set Dobby up for a user (agent guide)](manual/agent-setup.md): For an AI agent: onboard a new Dobby user with a few question cards, a live checklist and a first pull request. The user never reads setup output.
 - [Fresh-machine install test](manual/fresh-install-test.md): Install the release tarball on a clean macOS user or VM, set Dobby up on a throwaway repo, build one ticket to a pull request and open the dashboard.

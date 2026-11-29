@@ -2,11 +2,12 @@
 // Shell for non-docs pages (landing options). Same tokens, fonts and theme choice as the docs.
 import "../styles/site.css"
 import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url"
-import { beta, site } from "../../facts.ts"
+import { beta, oneLiner, site, tagline } from "../../facts.ts"
 import Mark from "../components/Mark.astro"
+import Meta from "../components/Meta.astro"
 
 interface Props { title: string; description?: string; noindex?: boolean }
-const { title, description = "Dobby runs Claude Code on your tickets and opens reviewed pull requests.", noindex = false } = Astro.props
+const { title, description = `${tagline} ${oneLiner}`, noindex = false } = Astro.props
 ---
 
 <!doctype html>
@@ -15,9 +16,8 @@ const { title, description = "Dobby runs Claude Code on your tickets and opens r
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
-    <meta name="description" content={description} />
+    <Meta title={title} description={description} path={Astro.url.pathname} />
     {noindex && <meta name="robots" content="noindex" />}
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preload" href={geist} as="font" type="font/woff2" crossorigin />
     <link rel="alternate" type="text/plain" title="llms.txt" href="/docs/llms.txt" />
     <script is:inline>

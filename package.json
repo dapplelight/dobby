@@ -1,8 +1,22 @@
 {
   "name": "dobby-ai",
   "version": "0.1.0-beta.3",
-  "description": "Hand off the backlog. Keep the decisions. Free and open source, on your own computer. It builds, tests and reviews, and goes as far on its own as you let it.",
+  "description": "Your personal AI team. Your rules. Free and open source, on your own computer. It builds, tests and reviews, and goes as far on its own as you let it.",
   "license": "MIT",
+  "homepage": "https://dobby.dapplelight.in",
+  "mcpName": "io.github.dapplelight/dobby",
+  "keywords": [
+    "ai-agents",
+    "ai-coding-agent",
+    "claude-code",
+    "mcp",
+    "code-review",
+    "pull-requests",
+    "developer-tools",
+    "automation",
+    "backlog",
+    "local-first"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/dapplelight/dobby"

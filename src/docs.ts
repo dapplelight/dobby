@@ -1,6 +1,7 @@
 // The manual: docs/manual/*.md shipped in the package. `dobby docs` lists it or prints a page; scripts/gen-docs.ts builds llms.txt from it.
 // Page format: frontmatter first (title, description, sidebar group and order; the docs site reads the same lines), then an optional
 // "<!-- generated ... -->" line, then the body with no "# Title" (the title comes from the frontmatter).
+import { ONE_LINER, TAGLINE } from "./brand.ts"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
@@ -60,7 +61,7 @@ export function llmsFiles(dir = MANUAL, text: Record<string, string> = {}): { ll
     [
       "# Dobby",
       "",
-      "> Dobby runs Claude Code on your tickets and opens reviewed pull requests. It is in public beta.",
+      `> ${TAGLINE} ${ONE_LINER} It is in public beta.`,
       "",
       "## Set up with Claude Code",
       "",

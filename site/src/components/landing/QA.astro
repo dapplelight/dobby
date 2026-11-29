@@ -1,0 +1,7 @@
+---
+// Accessible accordion: native details and summary, no script.
+const { items } = Astro.props
+---
+<div class="qa">
+  {items.map((i: { q: string; a: string }) => <details><summary>{i.q}</summary><p>{i.a}</p></details>)}
+</div>

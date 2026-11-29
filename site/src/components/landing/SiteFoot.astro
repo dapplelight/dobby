@@ -1,0 +1,21 @@
+---
+import Mark from "../Mark.astro"
+import { beta, site, social } from "../../../facts.ts"
+import { fillIc, GH, XI } from "../../lib/icons.ts"
+import { changelogUrl } from "../../lib/faq.ts"
+const { home = false } = Astro.props
+const repo = `https://github.com/${site.repo}`
+---
+<footer class="foot">
+  <div class="wrap fi">
+    <a class="brand" href={home ? "#top" : "/"}><Mark class="mark" />Dobby</a>
+    <p>{beta.note}</p>
+    <p>Anonymous page counts only, no cookies. <a href="/privacy/">Privacy</a></p>
+    <nav aria-label="Footer">
+      <a href={site.docs} data-cta="docs">Docs</a>
+      <a href="/privacy/">Privacy</a><a href="/terms/">Terms</a><a href="/faq/">FAQ</a><a href={changelogUrl}>Changelog</a>
+      <a class="ico-l" href={repo} data-cta="github" aria-label="Dobby on GitHub" set:html={fillIc(GH, 20)} />{social.x && <a class="ico-l" href={social.x} aria-label="Dobby on X" set:html={fillIc(XI, 18)} />}
+      <a href="/docs/llms.txt">llms.txt</a><span>{site.license} license</span>
+    </nav>
+  </div>
+</footer>

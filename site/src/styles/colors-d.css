@@ -1,0 +1,105 @@
+/*
+ * Theme D colours: the same variable names as dobby.css (the Signet colour tokens plus Dobby's overlay), in D's palette.
+ * Daylight glass in light (pale sky and mint over a cool off-white), a deep blue-green night in dark. Green stays the accent.
+ * Light on :root, dark on .dark. Used by the /v2 landing page, the docs (astro.config.mjs colors:) and, later, the dashboard.
+ * dobby.css is left as it was: index.astro still uses it.
+ */
+:root {
+  --bg-base: #f6f9f4;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eaf3ee;
+  --bg-overlay: rgba(14, 26, 20, 0.5);
+  --border-default: #d9e4dd;
+  --border-subtle: #e6eee9;
+  --border-strong: #a9b9b0;
+
+  --accent-green: #0d7b43;
+  --accent-blue: #16507c;
+  --accent-amber: #9a5b00;
+  --accent-red: #a8442a;
+  --accent-green-subtle: color-mix(in srgb, #0d7b43 10%, transparent);
+  --accent-blue-subtle: color-mix(in srgb, #16507c 10%, transparent);
+  --accent-amber-subtle: color-mix(in srgb, #9a5b00 10%, transparent);
+  --accent-red-subtle: color-mix(in srgb, #a8442a 10%, transparent);
+
+  --text-primary: #0e1a14;
+  --text-secondary: #51605a;
+  --text-muted: #51605a;
+  --text-hint: #5f6e67;
+  --text-disabled: #a9b9b0;
+  --text-inverse: #f6f9f4;
+
+  --background: #f6f9f4;
+  --foreground: #0e1a14;
+  --card: #ffffff;
+  --card-fg: #0e1a14;
+  --popover: #ffffff;
+  --popover-fg: #0e1a14;
+  --primary: #0d7b43;
+  --primary-fg: #ffffff;
+  --secondary: #eaf3ee;
+  --secondary-fg: #0e1a14;
+  --muted: #eaf3ee;
+  --muted-fg: #51605a;
+  --accent: #eaf3ee;
+  --accent-fg: #0e1a14;
+  --destructive: #a8442a;
+  --border: #d9e4dd;
+  --input: #d9e4dd;
+  --ring: #0d7b43;
+  --focus-ring: #0d7b43;
+  --focus-ring-offset: #f6f9f4;
+  --accent-primary: #0d7b43;
+  --accent-primary-fg: #ffffff;
+  --accent-primary-subtle: color-mix(in srgb, #0d7b43 10%, transparent);
+}
+
+.dark {
+  --bg-base: #08130f;
+  --bg-surface: #0f1d19;
+  --bg-elevated: #15271f;
+  --bg-overlay: rgba(0, 0, 0, 0.6);
+  --border-default: #1f352c;
+  --border-subtle: #172a22;
+  --border-strong: #35524a;
+
+  --accent-green: #3fe08a;
+  --accent-blue: #8cc8f2;
+  --accent-amber: #f0b45e;
+  --accent-red: #f0a07a;
+  --accent-green-subtle: color-mix(in srgb, #3fe08a 12%, transparent);
+  --accent-blue-subtle: color-mix(in srgb, #8cc8f2 12%, transparent);
+  --accent-amber-subtle: color-mix(in srgb, #f0b45e 12%, transparent);
+  --accent-red-subtle: color-mix(in srgb, #f0a07a 12%, transparent);
+
+  --text-primary: #e6f1ea;
+  --text-secondary: #a6bbb0;
+  --text-muted: #a6bbb0;
+  --text-hint: #8aa093;
+  --text-disabled: #4f655b;
+  --text-inverse: #08130f;
+
+  --background: #08130f;
+  --foreground: #e6f1ea;
+  --card: #0f1d19;
+  --card-fg: #e6f1ea;
+  --popover: #0f1d19;
+  --popover-fg: #e6f1ea;
+  --primary: #3fe08a;
+  --primary-fg: #04200f;
+  --secondary: #15271f;
+  --secondary-fg: #e6f1ea;
+  --muted: #15271f;
+  --muted-fg: #a6bbb0;
+  --accent: #15271f;
+  --accent-fg: #e6f1ea;
+  --destructive: #f0a07a;
+  --border: #1f352c;
+  --input: #1f352c;
+  --ring: #3fe08a;
+  --focus-ring: #3fe08a;
+  --focus-ring-offset: #08130f;
+  --accent-primary: #3fe08a;
+  --accent-primary-fg: #04200f;
+  --accent-primary-subtle: color-mix(in srgb, #3fe08a 12%, transparent);
+}

@@ -7,7 +7,7 @@
 
 # Dobby
 
-**Hand off the backlog. Keep the decisions.**<br>
+**Your personal AI team. Your rules.**<br>
 Free and open source, on your own computer. It builds, tests and reviews, and goes as far on its own as you let it.
 
 You write a ticket. Dobby plans it, builds it in a sandbox, tests it, has it reviewed, and opens a pull request. It runs Claude Code on the plan you already pay for, and your code goes only to your model provider.
@@ -15,6 +15,8 @@ You write a ticket. Dobby plans it, builds it in a sandbox, tests it, has it rev
 [![npm](https://img.shields.io/npm/v/dobby-ai?label=npm&labelColor=171612&color=0d7b43)](https://www.npmjs.com/package/dobby-ai) [![License: MIT](https://img.shields.io/badge/license-MIT-0d7b43?labelColor=171612)](LICENSE) [![Status: public beta](https://img.shields.io/badge/status-public%20beta-ad5118?labelColor=171612)](docs/manual/install.md)
 
 [Website](https://dobby.dapplelight.in) · [Docs](https://dobby.dapplelight.in/docs) · [Your first hour](https://dobby.dapplelight.in/docs/first-hour/) · [Security](https://dobby.dapplelight.in/docs/security/)
+
+<img src="docs/readme/demo.gif" width="640" alt="A one-line ticket goes through a sandboxed build, tests, a code review that catches a bug, and waits for you to merge.">
 
 </div>
 

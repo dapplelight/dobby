@@ -1,0 +1,36 @@
+/* Theme D, "Daylight glass": light only. Sits on top of Signet's tokens and the D colours (colors-d.css, same names as dobby.css).
+   Green is Signet's --primary. Colours live in colors-d.css; everything else D adds is a token here, so another app (the dashboard) can import this file alone.
+   Not a Signet preset. Motion rule that goes with it: things fade in, nothing moves at rest. */
+:root{
+  /* ink and lines read from the colour tokens; sky and mint are the two wash hues */
+  --g:var(--primary);--g2:#0a5f34;
+  --ink:var(--text-primary);--ink2:var(--text-secondary);--dim:#566560;--warn:var(--accent-amber);
+  --sky:#cfe9fb;--mint:#d6f5de;--wash:var(--bg-base);
+  --line:var(--border-default);
+  /* type */
+  --sans:'Hanken Grotesk Variable',system-ui,sans-serif;--mono:'Geist Mono Variable',ui-monospace,monospace;
+  /* radii and space */
+  --r-sm:10px;--r-md:14px;--r-lg:20px;--r-xl:24px;--r-pill:99px;
+  --gap:18px;--gutter:28px;--section:96px;
+  /* glass */
+  --glass:rgba(255,255,255,.66);--edge:rgba(255,255,255,.95);
+  --shadow:0 1px 0 #fff inset,0 0 0 1px var(--line),0 30px 60px -34px rgba(14,70,45,.35),0 12px 24px -18px rgba(14,70,45,.18);
+}
+html{background:var(--bg-base);scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+/* page wash: a pale sky-to-mint field behind everything */
+html{position:relative}
+body.theme-d{position:relative;font-family:var(--sans);font-size:16px;color:var(--ink);-webkit-font-smoothing:antialiased;line-height:1.4;overflow-x:hidden;
+background:radial-gradient(900px 520px at 12% 0,var(--sky) 0,transparent 70%),radial-gradient(900px 560px at 92% 2%,var(--mint) 0,transparent 70%),var(--wash)}
+/* soft bands carry the wash down the page: sky, then mint, fading in and out so no hard edges */
+.band-s,.band-m{background-repeat:no-repeat}
+.band-s{background-image:linear-gradient(180deg,transparent 0,rgba(207,233,251,.85) 18%,rgba(207,233,251,.85) 82%,transparent 100%)}
+.band-m{background-image:linear-gradient(180deg,transparent 0,rgba(214,245,222,.95) 18%,rgba(214,245,222,.95) 82%,transparent 100%)}
+/* soft glass panel */
+.glass{background:var(--glass);border:1px solid var(--edge);border-radius:var(--r-xl);box-shadow:var(--shadow)}
+/* Prod palette (owner, 2026-11-29): warm paper, near-black ink, green accent only. No sky or mint washes. */
+:root{--wash:#f6f5f1;--ink:#171612;--ink2:#57554d;--dim:#6b685e;--line:#17161214;--sky:transparent;--mint:transparent;
+  --shadow:0 1px 0 #fff inset,0 0 0 1px var(--line),0 30px 60px -34px rgba(23,22,18,.22),0 12px 24px -18px rgba(23,22,18,.12)}
+html{background:var(--wash)}
+body.theme-d{background:var(--wash)}
+.band-s,.band-m{background-image:none}

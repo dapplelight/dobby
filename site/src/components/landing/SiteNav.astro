@@ -1,0 +1,25 @@
+---
+// The D-look nav pill. On the homepage links are in-page anchors; on other pages they go back to the homepage.
+import Mark from "../Mark.astro"
+import { site, social } from "../../../facts.ts"
+import { fillIc, GH, XI } from "../../lib/icons.ts"
+const { home = false } = Astro.props
+const b = home ? "" : "/"
+const repo = `https://github.com/${site.repo}`
+const links = [["flow", "How it works"], ["checked", "Review"], ["guardrails", "Guardrails"], ["team", "Team"]]
+---
+<header class="nav">
+  <div class="wrap">
+    <div class="pill f">
+      <a class="brand" href={home ? "#top" : "/"} aria-label="Dobby, home"><Mark class="mark" />Dobby</a>
+      <nav class="nl" aria-label="Main">
+        {links.map(([id, t]) => <a class="hide-m" href={`${b}#${id}`}>{t}</a>)}
+        <a class="hide-s" href={site.docs} data-cta="docs">Docs</a>
+        <a class="ico-l hide-xs" href={repo} data-cta="github" aria-label="Dobby on GitHub" set:html={fillIc(GH, 20)} />
+        {social.x && <a class="ico-l hide-xs" href={social.x} aria-label="Dobby on X" set:html={fillIc(XI, 18)} />}
+        <a class="go" href={`${b}#summon`}>Summon Dobby</a>
+      </nav>
+    </div>
+  </div>
+</header>
+<script is:inline>(function(){var n=document.querySelector(".nav"),y=scrollY;addEventListener("scroll",function(){var c=scrollY;n.classList.toggle("nav-up",c>y&&c>160&&!n.contains(document.activeElement));y=c},{passive:true})})()</script>

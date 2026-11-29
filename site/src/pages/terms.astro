@@ -1,0 +1,26 @@
+---
+import Prose from "../layouts/Prose.astro"
+import { repoUrl } from "../lib/faq.ts"
+---
+<Prose title="Dobby terms: MIT licence, as-is, public beta" description="Plain-language terms for Dobby: MIT licensed, provided as-is, in public beta, and you review and merge what it writes." path="/terms/">
+  <p class="eyebrow">Terms</p>
+  <h1>Terms</h1>
+  <p class="pp-meta">Last updated: 2026-11-29</p>
+  <p class="pp-note">Plain-language summary. The MIT licence is the binding text.</p>
+
+  <h2>Licence</h2>
+  <p>Dobby is open source under the <a href={`${repoUrl}/blob/main/LICENSE`}>MIT licence</a>. You can use, copy, change and share it under that licence.</p>
+
+  <h2>As is, no warranty</h2>
+  <p>Dobby is provided as is, without warranty of any kind. The authors are not liable for loss or damage from using it.</p>
+
+  <h2>Public beta</h2>
+  <p>Dobby is in public beta. Commands and defaults may still change, and things may break.</p>
+
+  <h2>You stay in charge</h2>
+  <p>Dobby writes code and opens pull requests. You are responsible for reviewing and merging what it produces, and for what you set to merge on its own.</p>
+  <p>You are also responsible for your AI provider's terms and for the costs they charge you.</p>
+
+  <h2>This website</h2>
+  <p>The content on this site may change at any time. See <a href="/privacy/">Privacy</a> for what the site collects.</p>
+</Prose>

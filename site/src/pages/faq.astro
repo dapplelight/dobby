@@ -1,0 +1,13 @@
+---
+import Prose from "../layouts/Prose.astro"
+import QA from "../components/landing/QA.astro"
+import { FAQ } from "../lib/faq.ts"
+import { site } from "../../facts.ts"
+const ld = { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: FAQ.map((i) => ({ "@type": "Question", name: i.q, acceptedAnswer: { "@type": "Answer", text: i.a } })) }
+---
+<Prose title="Dobby FAQ: privacy, cost, safety and setup" description="Short answers about Dobby: where your code goes, what it costs, what happens if it breaks something, and what it needs to run." path="/faq/" ld={ld}>
+  <p class="eyebrow">FAQ</p>
+  <h1>Questions people ask</h1>
+  <p class="pp-lede">Short answers. The <a href={site.docs}>docs</a> have the rest.</p>
+  <QA items={FAQ} />
+</Prose>

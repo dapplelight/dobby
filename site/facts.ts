@@ -2,11 +2,16 @@
 // Every number has a source. A number we do not have yet is { need: "..." }: pages must skip it (see `known`),
 // never guess it. Names come from the code (glossary, presets) so the site and the product cannot drift.
 import pkg from "../package.json" with { type: "json" }
+import { ONE_LINER, TAGLINE } from "../src/brand.ts"
 import { CATEGORIES, PRESET_NAMES } from "../src/presets.ts"
 
 export type Fact<T> = { value: T; source: string } | { value?: undefined; need: string }
 /** True when a fact has a value. Render a number only after this check. */
 export const known = <T>(f: Fact<T>): f is { value: T; source: string } => f.value !== undefined
+
+/** The tagline and one-liner, from src/brand.ts. */
+export const tagline = TAGLINE
+export const oneLiner = ONE_LINER
 
 export const site = {
   url: "https://dobby.dapplelight.in",
@@ -14,6 +19,9 @@ export const site = {
   docs: "/docs/install/",
   license: "MIT",
 }
+
+/** Social handles. Full profile URLs. Pages render a link only when one is set. */
+export const social = { x: "https://x.com/trydobby" }
 
 export const install = {
   /** Source: README.md Quick start. npx runs the setup but does not keep the dobby command. */

@@ -1,0 +1,883 @@
+---
+// The landing page. One example ticket (#95 Add CSV export, on a made-up project "shop") runs through the hero, the flow and the team; later sections use their own small tickets.
+// Moving parts are React islands built from copied-in library components (src/components/ui, each file says where it
+// came from); the usage chart, the PR timeline and the #95 chip are plain scripts below.
+// Names and safety rules come from the code: site/facts.ts and src/presets.ts.
+import "@fontsource-variable/geist"
+import "@fontsource-variable/geist-mono"
+import "@fontsource-variable/inter/opsz.css"
+import "../styles/landing.css"
+import { beta, install, privacy, site, ROLE_NAMES } from "../../facts.ts"
+import { CATEGORIES, PRESETS, type Category } from "../../../src/presets.ts"
+import { readFileSync } from "node:fs"
+import { SKILL_NAMES } from "../../skill-names.ts"
+import { resolve } from "node:path"
+import Mark from "../components/Mark.astro"
+import Hero from "../components/landing/Hero.tsx"
+import Install from "../components/landing/Install.tsx"
+import Flow from "../components/landing/Flow.tsx"
+import FakeTests from "../components/landing/FakeTests.tsx"
+import Evidence from "../components/landing/Evidence.tsx"
+import Sandbox from "../components/landing/Sandbox.tsx"
+import Safety from "../components/landing/Safety.tsx"
+import Approvals from "../components/landing/Approvals.tsx"
+import Coach from "../components/landing/Coach.tsx"
+
+const repo = `https://github.com/${site.repo}`
+const R = ROLE_NAMES
+// README "The team": each role's job, and a card with what it did on #95.
+type Role = { name: string; job: string; card: { head: string; rows: [string, string][] } }
+const roles: Role[] = [
+  { name: R.builder, job: "Writes the change in a sandbox.", card: { head: "Build", rows: [["Change", "+142 −18 in 6 files"], ["Tests", "18 pass"]] } },
+  { name: R.tester, job: "Checks it against done when.", card: { head: "Check", rows: [["Tried", "An empty month, 2,000 orders"], ["Status", "Passed"]] } },
+  { name: R["code-reviewer"], job: "Blocks the PR on findings.", card: { head: "Review", rows: [["Finding", "High · big exports time out"], ["Status", "Passed"]] } },
+  { name: R["product-manager"], job: "Writes the spec.", card: { head: "Spec", rows: [["What", "Download orders as CSV"], ["Columns", "Order, date, customer, total"]] } },
+  { name: R["engineering-manager"], job: "Sizes, plans and queues tickets.", card: { head: "Plan", rows: [["Size", "Medium"], ["Queued", "After #94"]] } },
+  { name: R.designer, job: "Specs the screen for UI tickets.", card: { head: "Screen spec", rows: [["Where", "Top right of Reports"], ["Button", "Export CSV"]] } },
+  { name: R["chief-of-staff"], job: "Sends a morning and evening brief.", card: { head: "Evening brief", rows: [["Ready", "#95 Add CSV export"], ["Waits for you", "#91 Add Stripe refunds"]] } },
+  { name: R.coach, job: "Proposes one rule a night.", card: { head: "Proposed rule", rows: [["Rule", "Builder: stream big files"], ["Status", "Waits for your approval"]] } },
+]
+// a day of the 5-hour window: [hour, percent]
+const use = [[8, 4], [9, 18], [10, 34], [11, 50], [11.67, 60], [13, 60], [13.05, 6], [14, 19], [15, 31], [16, 42], [17, 50], [18, 54], [18.05, 3], [19, 9], [20, 12]]
+const X = (h: number) => ((h - 8) / 12) * 1000
+const Y = (p: number) => 200 - p * 2.6
+const line = use.map(([h, p], i) => `${i ? "L" : "M"}${X(h).toFixed(1)} ${Y(p).toFixed(1)}`).join(" ")
+// share of the line's length drawn when it reaches the cap (point 4), so the draw can pause there
+const segs = use.slice(1).map(([h, p], i) => Math.hypot(X(h) - X(use[i][0]), Y(p) - Y(use[i][1])))
+const total = segs.reduce((a, b) => a + b), capF = segs.slice(0, 4).reduce((a, b) => a + b) / total
+const lenF = (h: number) => { let L = 0; for (let i = 1; i < use.length; i++) { const [h0] = use[i - 1], [h1] = use[i]; if (h <= h1) return (L + segs[i - 1] * Math.max(0, (h - h0) / (h1 - h0))) / total; L += segs[i - 1] } return 1 }
+const at = (h: number) => { const i = use.findIndex(([x]) => x >= h); if (i <= 0) return use[0][1]; const [h0, v0] = use[i - 1], [h1, v1] = use[i]; return v0 + ((v1 - v0) * (h - h0)) / (h1 - h0) }
+const day = [
+  { h: 8.08, t: "08:05", e: "Morning brief" },
+  { h: 9.17, t: "09:10", e: "Build starts" },
+  { h: 10.67, t: "10:40", e: "Review sends it back" },
+  { h: 11.08, t: "11:05", e: "#95 ready for you" },
+  { h: 11.67, t: "11:40", e: "Hits 60%, pauses" },
+  { h: 13.05, t: "13:00", e: "Window resets, resumes" },
+  { h: 18.05, t: "18:00", e: "Window resets" },
+  { h: 19, t: "19:00", e: "Evening brief" },
+]
+const order = ["strict", "balanced", "autonomous"]
+const NAMES: Record<Category, string> = {
+  "migrations.schema": "Schema migrations", "migrations.data": "Data migrations", payments: "Payments", auth: "Login and auth",
+  secrets: "Secrets", deploys: "Deploy changes", config: "Config", "client-sites": "Work for paying clients", releases: "Releases",
+}
+const cats = CATEGORIES.map((c) => ({ name: NAMES[c], v: Object.fromEntries(order.map((p) => [p, PRESETS[p as keyof typeof PRESETS][c]])) }))
+// Skills come from the repo at build time: THIRD_PARTY.md lists every copied skill and where it came from.
+const ROOT = resolve(process.cwd(), "..")
+const skillRows = [...readFileSync(resolve(ROOT, "THIRD_PARTY.md"), "utf8").matchAll(/\| `((?:[\w-]+\/)*skills\/([\w-]+))` \| \[[^\]]+\]\(([^)]+)\)/g)]
+const skills = skillRows.map((m) => m[2])
+// Each skill's own description (SKILL.md frontmatter): the first sentence is the one-liner, the rest opens on click.
+const skillInfo = Object.fromEntries(skillRows.map(([, path, name, from]) => {
+  const fm = readFileSync(resolve(ROOT, path, "SKILL.md"), "utf8").match(/^description:\s*(.+)$/m)?.[1] ?? ""
+  const desc = fm.trim().replace(/^["']|["']$/g, "").replace(/\\"/g, '"')
+  const cut = desc.search(/(?<=[a-z0-9)"'])\.\s+(?=[A-Z])/)
+  return [name, { one: cut < 0 ? desc : desc.slice(0, cut + 1), more: cut < 0 ? "" : desc.slice(cut + 1).trim(), path, from }]
+}))
+// Skills shown by what they help with. A skill missing from this map still shows, under "Other".
+const svg = (body: string) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`
+const GROUPS: [string, string, string[]][] = [
+  ["Product", "<path d='M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5'/><path d='M9 18h6'/><path d='M10 22h4'/>",
+    ["create-prd", "outcome-roadmap", "prioritization-frameworks", "product-brainstorming", "interview-me", "customer-journey-map", "competitor-profiling", "sentiment-analysis"]],
+  ["Planning", "<rect width='18' height='18' x='3' y='4' rx='2'/><path d='M16 2v4'/><path d='M8 2v4'/><path d='M3 10h18'/><path d='m9 16 2 2 4-4'/>", ["sprint-plan", "pre-mortem", "retro", "release-notes"]],
+  ["Building", "<path d='m16 18 6-6-6-6'/><path d='m8 6-6 6 6 6'/>", ["test-driven-development", "react-native-best-practices", "harness-engineering", "writing-for-agents", "graphify"]],
+  ["Checking", "<path d='M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'/><path d='m9 12 2 2 4-4'/>",
+    ["diagnosing-bugs", "find-bugs", "security-review", "verification-before-completion", "evaluation", "heuristic-evaluation"]],
+  ["Launch", "<path d='m3 11 18-5v12L3 14v-3z'/><path d='M11.6 16.8a3 3 0 1 1-5.8-1.6'/>", ["android-aso", "review-management"]],
+]
+// Skills shown flat: six featured cards, the rest as plain names. Plain words for a visitor, not the SKILL.md text.
+const groupIcon = Object.fromEntries(GROUPS.flatMap(([, icon, list]) => list.map((k) => [k, icon])))
+const featured = Object.keys(SKILL_NAMES).filter((k) => SKILL_NAMES[k][1] && skills.includes(k))
+const rest = skills.filter((k) => !SKILL_NAMES[k]?.[1])
+const owner = (k: string) => skillInfo[k].from.replace(/^https:\/\/github\.com\//, "").split("/")[0]
+const authors = [...new Map(skills.map((k) => [owner(k), skillInfo[k].from])).entries()]
+const grouped = new Set(GROUPS.flatMap((g) => g[2]))
+const skillGroups = [...GROUPS, ["Other", "<circle cx='12' cy='12' r='1'/><circle cx='19' cy='12' r='1'/><circle cx='5' cy='12' r='1'/>", skills.filter((k) => !grouped.has(k))] as [string, string, string[]]]
+  .map(([name, icon, list]) => ({ name, icon: svg(icon), list: list.filter((k) => skills.includes(k)) })).filter((g) => g.list.length)
+const si = (s: string, v = "13.21.0") => `url(https://cdn.jsdelivr.net/npm/simple-icons@${v}/icons/${s}.svg)`
+/** A plain line icon (Lucide shapes, ISC) as a mask, for things with no brand logo. */
+const glyph = (body: string) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>${body}</svg>`)}")`
+const icons = {
+  terminal: glyph("<polyline points='4 17 10 11 4 5'/><line x1='12' x2='20' y1='19' y2='19'/>"),
+  mcp: glyph("<path d='M12 22v-5'/><path d='M9 8V2'/><path d='M15 8V2'/><path d='M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z'/>"),
+  discord: si("discord"), slack: si("slack"), telegram: si("telegram"),
+}
+const channels: [string, string, string?][] = [["Terminal", icons.terminal], ["Discord", icons.discord], ["MCP", icons.mcp], ["Slack", icons.slack, "beta"], ["Telegram", icons.telegram, "beta"]]
+const commands: [string, string][] = [
+  ["@dobby ask why stream here?", "Ask about a line."],
+  ["@dobby fix", "Fix the open findings."],
+  ["@dobby learn", "Skip this finding next time."],
+  ["dobby takeover 95", "Take the branch yourself."],
+]
+const facts = "Dobby is free. MIT, public beta, built by one person." // shown once, under the hero install
+// Shipped and on by default (docs/manual/config.md, cli.md, roles.md; src/config.ts), except the last two, which say "can".
+const more: [string, string, string][] = [
+  ["Post-merge checks on main", "Flags the PR that broke it.", "<path d='M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2'/>"],
+  ["Checkpoints every 10 minutes", "Resumes after a crash.", "<path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/><path d='M12 7v5l4 2'/>"],
+  ["Ticket dependencies", "--after 94", "<path d='M10 12h11'/><path d='M10 18h11'/><path d='M10 6h11'/><path d='M4 10h2'/><path d='M4 6h1v4'/><path d='M6 18H4c0-1 2-2 2-3s-1-1.5-2-1'/>"],
+  ["Custom agents", "One file.", "<path d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'/><circle cx='9' cy='7' r='4'/><path d='M19 8v6'/><path d='M22 11h-6'/>"],
+  ["Fixes its own red CI", "And replies to review comments.", "<path d='M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z'/>"],
+  ["Pause any part", "For an hour or until you resume.", "<circle cx='12' cy='12' r='10'/><path d='M10 15V9'/><path d='M14 15V9'/>"],
+]
+---
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dobby: hand off the backlog, keep the decisions</title>
+  <meta name="description" content="Hand off the backlog. Keep the decisions. Write a ticket; Dobby builds, tests and reviews it and opens a pull request. Free and open source, on your own computer." />
+  <meta name="color-scheme" content="dark light" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <meta name="robots" content="noindex" />
+  <link rel="canonical" href={site.url + "/"} />
+  <meta property="og:title" content="Dobby" />
+  <meta property="og:description" content="Hand off the backlog. Keep the decisions. Local AI agents that turn tickets into tested, reviewed PRs. Nothing merges or deploys until you approve." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content={site.url + "/"} />
+  <meta property="og:image" content={site.url + "/og.png"} />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:site" content="@trydobby" />
+  <link rel="alternate" type="text/plain" title="llms.txt" href="/docs/llms.txt" />
+  <script is:inline>
+    // before first paint, so there is no flash: ?theme= wins, then a saved choice, then the system setting
+    const d = document.documentElement, ok = (t) => (t === "light" || t === "dark" ? t : null)
+    let t = ok(new URLSearchParams(location.search).get("theme"))
+    try { t ||= ok(localStorage.getItem("starlight-theme")) } catch {}
+    d.dataset.theme = t || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+    d.classList.add("js")
+  </script>
+</head>
+<body>
+  <a class="skip" href="#top">Skip to content</a>
+  <header class="nav">
+    <div class="wrap nav-in">
+      <a class="brand" href="#top" aria-label="dobby, home"><Mark class="mark" /><span>dobby</span></a>
+      <span class="beta" title={beta.note}>{beta.label}</span>
+      <nav aria-label="Main">
+        <a class="hide-s" href="#flow">How it works</a>
+        <a class="hide-s" href="#team">Team</a>
+        <a class="hide-s" href="#checked">Review</a>
+        <a class="hide-s" href="#safety">Safety</a>
+        <a class="hide-xs" href={site.docs} data-cta="docs">Docs</a>
+        <a class="hide-xxs" href={repo} data-cta="github">GitHub</a>
+      </nav>
+      <button class="theme" type="button" data-theme-toggle aria-label="Dark theme" aria-pressed="true">
+        <svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" fill="currentColor"/></svg>
+        <svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+      <a class="nav-cta" href="#start" data-cta="install">Get started</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero: the headline stays still; the workspace runs one ticket from a line of text to a waiting pull request -->
+    <!-- On wide screens the hero pins: the workspace starts tilted under the headline and, as you scroll, flattens into
+         place. Without that (phones, reduced motion, no JS) it shows the end state. -->
+    <section class="hero" data-step="Written as one line" data-hero>
+      <div class="wrap hero-copy" data-hero-copy>
+        <h1>Hand off the backlog.<br /> Keep the decisions.</h1>
+        <p class="lede">Local AI agents that turn tickets into tested, reviewed PRs. Nothing merges or deploys until you approve.</p>
+        <div class="cta">
+          <p class="inst-l">Paste into your coding agent</p>
+          <Install client:load prompt command={install.agentPrompt} />
+          <div class="byhand-row">
+            <button type="button" class="byhand-b" data-byhand aria-expanded="false" aria-controls="byhand-top">Or install by hand<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+            <a class="byhand-b" href={site.docs} data-cta="docs">Read the docs</a>
+          </div>
+          <div class="byhand" id="byhand-top" hidden><Install client:idle command={install.command} /></div>
+        </div>
+        <p class="facts-line">{facts}</p>
+      </div>
+      <div class="stage" data-stage>
+        <div class="app" data-app data-ui>
+          <Hero />
+        </div>
+      </div>
+      <p class="wrap fine center-t">Screens show a made-up project.</p>
+    </section>
+
+    <!-- Flow: the shape of the loop, with the one way back -->
+    <section class="chap" id="flow" data-step="Through the team">
+      <div class="wrap lead rv">
+        <p class="eyebrow mono">How it works</p>
+        <h2 data-split>One-line ticket to merge-ready PR.</h2>
+        <p class="sub">No done-when? Dobby drafts one, and asks you if the ticket's too vague. Review findings loop back to the Builder before you see the PR.</p>
+      </div>
+      <div class="wrap"><Flow client:visible={{ rootMargin: "400px" }} /></div>
+    </section>
+
+    <!-- Team: eight roles as one long row of cards. Scrolls sideways by trackpad, touch or the arrow buttons; never pinned. -->
+    <section class="chap roles" id="team" data-step="Eight roles on #95">
+      <div class="roles-pin" data-roles>
+        <div class="wrap lead lead-2">
+          <p class="eyebrow mono">The team</p>
+          <h2 data-split>Eight agents, one job each.</h2>
+          <div class="lead-side">
+            <p class="sub">What each one did for #95.</p>
+            <div class="roles-nav">
+              <button type="button" class="rn" data-rn="-1" aria-label="Previous roles"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+              <button type="button" class="rn" data-rn="1" aria-label="Next roles"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+            </div>
+          </div>
+        </div>
+        <div class="track-box" data-box><div class="track-wrap" tabindex="0" role="region" aria-label="The eight roles, scrolls sideways">
+          <ol class="track" data-track>
+            {roles.map((r) => (
+              <li class="role" data-ui>
+                <h3>{r.name}</h3>
+                <p class="role-j">{r.job}</p>
+                <div class="rc">
+                  <p class="rc-h"><span class="mono">#95</span> {r.card.head}</p>
+                  <dl class="rc-rows">{r.card.rows.map(([k, v]) => <div><dt>{k}</dt><dd class={v === "Passed" ? "ok-t" : undefined}>{v}</dd></div>)}</dl>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div></div>
+      </div>
+    </section>
+
+    <!-- Fake tests: the reviewer flags a change that gets green by weakening the tests -->
+    <section class="chap" id="tests" data-step="Caught a skipped test">
+      <div class="wrap lead lead-2 rv">
+        <p class="eyebrow mono">Fake tests</p>
+        <h2 data-split>Catches agents gaming the test suite.</h2>
+        <p class="sub">Skipped tests and loosened asserts go back to the Builder.</p>
+      </div>
+      <div class="wrap" data-rise><FakeTests client:visible={{ rootMargin: "400px" }} /></div>
+    </section>
+
+    <!-- Checked + evidence: the PR timeline goes back once; the review card shows its proof -->
+    <section class="chap" id="checked" data-step="Sent back once, then passed">
+      <div class="wrap lead rv">
+        <p class="eyebrow mono">Review</p>
+        <h2 data-split>Tests, QA and code review on every PR.</h2>
+        <p class="sub">Two failed fix rounds and it escalates to you.</p>
+      </div>
+      <div class="wrap split-2">
+        <div class="panel prc" data-rise data-ui data-pr role="group" aria-label="Example pull request">
+          <div class="pr-head">
+            <div><p class="pr-title">Fix wrong total with a discount code <span class="dim" data-dock>#93</span></p><p class="mono pr-sub">dobby/93-discount-total → main</p></div>
+            <span class="pill" data-pill>Open</span>
+          </div>
+          <span class="tm" aria-hidden="true"></span>
+          <ol class="tl">
+            <li><span class="d"></span><span class="who">Builder</span><p>Pushed 1 commit. <span class="mono">12</span> tests passed.</p></li>
+            <li><span class="d ok"></span><span class="who">Tester</span><p>Matches the ticket's done-when line.</p></li>
+            <li><span class="d warn"></span><span class="who">Code Reviewer</span><p><b>1 finding:</b> a full discount makes the total negative.</p></li>
+            <li><span class="d"></span><span class="who">Builder</span><p>Pushed a fix that stops the total at 0.</p></li>
+            <li><span class="d ok"></span><span class="who">Code Reviewer</span><p>Review passed.</p></li>
+            <li class="end"><span class="d ok"></span><span class="who">Dobby</span><p>Merged the commit that passed review.<span class="vb mono">Verified-by: tests, tester, review (2 rounds)</span></p></li>
+          </ol>
+        </div>
+        <div data-rise><Evidence client:visible={{ rootMargin: "400px" }} /></div>
+      </div>
+      <p class="wrap split-note"><a class="more-l" href="/docs/reviews/">How reviews work</a></p>
+    </section>
+
+    <!-- Sandbox -->
+    <section class="chap" id="sandbox" data-step="Building in the sandbox">
+      <div class="wrap split rev">
+        <div class="split-t rv">
+          <p class="eyebrow mono">Sandbox</p>
+          <h2>Builders run sandboxed.</h2>
+          <p class="sub">Seatbelt on macOS, bubblewrap on Linux.</p>
+          <a class="more-l" href="/docs/security/">How the sandbox works</a>
+        </div>
+        <div data-rise><Sandbox client:visible={{ rootMargin: "400px" }} /></div>
+      </div>
+    </section>
+
+    <!-- Plan: a day of the 5-hour window -->
+    <section class="chap" id="plan" data-step="Paused at your limit">
+      <div class="wrap lead rv">
+        <p class="eyebrow mono">Your plan</p>
+        <h2 data-split>Runs on the AI subscription you already pay for.</h2>
+        <p class="sub">Checks usage before every run and throttles at your limit.</p>
+      </div>
+      <figure class="wrap dayc" data-rise data-day aria-label="Example day: Dobby's use of the 5-hour window, pausing at a 60% cap">
+        <p class="ylab">Example day: % of the 5-hour window used</p>
+        <div class="plot" aria-hidden="true">
+          <svg viewBox="0 0 1000 200" preserveAspectRatio="none" class="chart" aria-hidden="true">
+            {[0, 1, 2, 3, 4, 5, 6].map((i) => <line x1={i * 1000 / 6} x2={i * 1000 / 6} y1="0" y2="200" class="gx" />)}
+            <line x1="0" x2="1000" y1="200" y2="200" class="base" />
+            <rect x={X(11.67)} y="0" width={X(13) - X(11.67)} height="200" class="pause" />
+            <line x1="0" x2="1000" y1={Y(60)} y2={Y(60)} class="capl" />
+            <path d={line} class="ln" pathLength="1" data-cap={capF.toFixed(3)} />
+          </svg>
+          <span class="yt mono" style={`top:${Y(60) / 2}%`}>60%</span>
+          <span class="yt mono" style="top:100%">0</span>
+          <span class="caplabel" style={`top:${Y(60) / 2}%`}>your limit</span>
+          {day.map((d, i) => <span class={i === 4 ? "ev mono cap" : "ev mono"} data-f={lenF(d.h).toFixed(3)} style={`left:${X(d.h) / 10}%;top:${Y(at(d.h)) / 2}%`}>{i + 1}</span>)}
+        </div>
+        <div class="axis mono" aria-hidden="true"><span>08:00</span><span>10:00</span><span>12:00</span><span>14:00</span><span>16:00</span><span>18:00</span><span>20:00</span></div>
+        <ol class="events">
+          {day.map((d, i) => <li class={i === 4 ? "cap" : undefined} data-f={lenF(d.h).toFixed(3)} data-dock={d.e.includes("#95") ? "" : undefined}><span class="evn mono">{i + 1}</span><span class="mono">{d.t}</span>{d.e}</li>)}
+        </ol>
+        <p class="fine">On an API key: hard spend cap, $20/day by default.</p>
+      </figure>
+    </section>
+
+    <!-- Safety -->
+    <section class="chap" id="safety" data-step="Waiting for your tap">
+      <div class="wrap split top">
+        <div class="split-t rv">
+          <p class="eyebrow mono">Safety</p>
+          <h2>You set the auto‑merge policy.</h2>
+          <p class="sub">Pick a preset: what auto-merges, what gets strict review, what waits for you.</p>
+          <p class="fine safety-note">Auto-merge stays off after setup until you turn it on.</p>
+        </div>
+        <div data-rise><Safety client:visible cats={cats} order={order} /></div>
+      </div>
+    </section>
+
+    <!-- Approve from anywhere -->
+    <section class="chap" id="anywhere" data-step="Waiting for you">
+      <div class="wrap split rev">
+        <div class="split-t rv">
+          <p class="eyebrow mono">Approvals</p>
+          <h2>Approve from the terminal, chat or MCP.</h2>
+          <dl class="cmds">
+            {commands.map(([c, d]) => <div><dt class="mono">{c}</dt><dd>{d}</dd></div>)}
+          </dl>
+          <ul class="chan" aria-label="Where you can answer">
+            {channels.map(([n, ic, tag]) => <li><span class="chan-i"><i class="ico" style={`--src:${ic}`} aria-hidden="true"></i></span>{n}{tag && <span class="tag">{tag}</span>}</li>)}
+          </ul>
+        </div>
+        <div data-rise><Approvals client:visible={{ rootMargin: "400px" }} icons={icons} /></div>
+      </div>
+    </section>
+
+    <!-- Coach -->
+    <section class="chap" id="learns" data-step="One rule a night">
+      <div class="wrap split">
+        <div class="split-t rv">
+          <p class="eyebrow mono">Coach</p>
+          <h2 data-split>Coach tunes agent instructions from review data.</h2>
+          <p class="sub">Approve a rule and it goes into that role's instructions for every run.</p>
+        </div>
+        <div data-rise><div class="coach-box"><Coach client:visible={{ rootMargin: "400px" }} /></div></div>
+      </div>
+    </section>
+
+    <!-- More: shipped features as six small cards -->
+    <section class="chap more" id="more">
+      <div class="wrap">
+        <div class="lead rv">
+          <p class="eyebrow mono">More</p>
+          <h2 class="more-h" data-split>Also included.</h2>
+        </div>
+        <ul class="feat">
+          {more.map(([a, b, ic]) => <li class="feat-c" data-rise><span class="feat-i" set:html={svg(ic)} /><h3>{a}</h3><p>{b.startsWith("--") ? <code>{b}</code> : b}</p></li>)}
+        </ul>
+      </div>
+    </section>
+
+    <!-- Skills: one row -->
+    <section class="chap skills" id="skills">
+      <div class="wrap">
+        <div class="lead lead-2 rv">
+          <p class="eyebrow mono">Skills</p>
+          <h2 data-split>{skills.length} open-source skills built in.</h2>
+          <div class="lead-side">
+            <p class="sub">Written by open-source authors, credited on each one. Pinned to the commit they came from.</p>
+            <a class="more-l" href="/docs/skills/">See all {skills.length} skills</a>
+          </div>
+        </div>
+        <ul class="sk-rows">
+          {featured.map((k) => <li data-rise><a class="sk-row" href={`/docs/skills/#${k}`}><span class="sk-nm">{SKILL_NAMES[k][0]}</span><span class="sk-ln">{SKILL_NAMES[k][1]}</span></a><a class="sk-by mono" href={skillInfo[k].from}>{owner(k)}</a></li>)}
+        </ul>
+        <p class="sk-rest rv">And {rest.length} more: {rest.map((k, i) => <>{i > 0 && <span class="sk-dot" aria-hidden="true"> · </span>}<a href={`/docs/skills/#${k}`} title={`by ${owner(k)}`}>{SKILL_NAMES[k]?.[0] ?? k}</a></>)}</p>
+        <p class="sk-cred rv">Written by {authors.map(([a, url], i) => <>{i > 0 && (i === authors.length - 1 ? " and " : ", ")}<a href={url}>{a}</a></>)}. Thank you.</p>
+      </div>
+    </section>
+
+    <!-- Start: one centred line and the command -->
+    <section class="close" id="start" data-step="Your turn">
+      <div class="wrap close-in rv">
+        <p class="eyebrow mono">Get started</p>
+        <h2>Give it one repo and a ticket.</h2>
+        <p class="inst-l close-l">Paste into your coding agent</p>
+        <Install client:visible prompt command={install.agentPrompt} className="big" />
+        <div class="byhand-row">
+          <button type="button" class="byhand-b" data-byhand aria-expanded="false" aria-controls="byhand-close">Or install by hand<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        </div>
+        <div class="byhand" id="byhand-close" hidden><Install client:idle command={install.command} /></div>
+        <ol class="steps">
+          <li><span class="st">Paste the prompt</span><span>into your coding agent</span></li>
+          <li><span class="st">Configure</span><span>repos, merge policy, usage budget</span></li>
+          <li><span class="st">Get your first PR</span><span>it files a starter ticket and opens a PR for review</span></li>
+        </ol>
+        <p class="req">Needs macOS or Linux, Node 24, the GitHub CLI and a Claude Code plan or an API key. <a href="/docs/requirements/">Everything you need</a></p>
+        <p class="req">Dashboard v1 included: <code>dobby add dashboard</code>. A better v2 is coming soon.</p>
+      </div>
+    </section>
+    <div class="t95" data-t95 aria-hidden="true"><span class="mono t95-n">#95</span><span class="t95-t">Add CSV export</span><span class="t95-s" data-t95-s></span></div>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-in">
+      <a class="brand big-brand" href="#top"><Mark class="mark" /><span>dobby</span></a>
+      <span class="dim">{beta.note}</span>
+      <span class="dim">{privacy.note}</span>
+      <nav aria-label="Footer"><a href={site.docs} data-cta="docs">Docs</a><a href={repo} data-cta="github">GitHub</a><a href="/docs/llms.txt">llms.txt</a><span class="dim">{site.license} license</span></nav>
+    </div>
+  </footer>
+
+  <script>
+    import { scroll } from "motion"
+    import gsap from "gsap"
+    import { ScrollTrigger } from "gsap/ScrollTrigger"
+    import { track } from "../lib/track"
+    const root = document.documentElement
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches
+    const dark = () => root.dataset.theme !== "light" // set in <head>: ?theme=, a saved choice, or the system setting
+    const toggle = document.querySelector<HTMLButtonElement>("[data-theme-toggle]")!
+    const syncToggle = () => toggle.setAttribute("aria-pressed", String(dark()))
+    syncToggle()
+    // no saved choice: keep following the system if it changes while the page is open
+    matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
+      let saved = null; try { saved = localStorage.getItem("starlight-theme") } catch {}
+      if (saved !== "light" && saved !== "dark") { root.dataset.theme = e.matches ? "light" : "dark"; syncToggle() }
+    })
+    toggle.addEventListener("click", () => {
+      root.dataset.theme = dark() ? "light" : "dark"
+      try { localStorage.setItem("starlight-theme", root.dataset.theme) } catch {}
+      syncToggle()
+    })
+
+    // Scroll scenes (GSAP ScrollTrigger on native scroll). Nothing runs on a clock: every scene is tied to scroll
+    // position, finishes within about two thirds of a screen after it enters, and scrubs back when you scroll up.
+    // Each animates from a start state to the state the CSS already shows, so reduced motion or no JS shows the end.
+    gsap.registerPlugin(ScrollTrigger)
+    // headings: words light up one by one as they cross the screen
+    document.querySelectorAll<HTMLElement>("[data-split]").forEach((h) => {
+      h.innerHTML = h.textContent!.trim().split(/\s+/).map((w) => `<span class="w">${w}</span>`).join(" ")
+    })
+    const mm = gsap.matchMedia()
+    mm.add("(prefers-reduced-motion: no-preference)", () => {
+      document.querySelectorAll<HTMLElement>(".rv").forEach((el) => {
+        gsap.fromTo(el, { opacity: 0, y: 16 }, { opacity: 1, y: 0, ease: "none", scrollTrigger: { trigger: el, start: "top 95%", end: "top 70%", scrub: true } })
+      })
+      document.querySelectorAll<HTMLElement>("[data-split]").forEach((h) => {
+        gsap.fromTo(h.querySelectorAll(".w"), { opacity: 0.5 }, { opacity: 1, stagger: 0.12, ease: "none", scrollTrigger: { trigger: h, start: "top 95%", end: "top 75%", scrub: true } })
+      })
+      // product shots rise and grow into place; data-speed adds a slower layer on top
+      document.querySelectorAll<HTMLElement>("[data-rise]").forEach((el) => {
+        gsap.fromTo(el, { y: innerWidth < 768 ? 36 : 110, scale: 0.94, opacity: 0.25 }, { y: 0, scale: 1, opacity: 1, ease: "none", scrollTrigger: { trigger: el, start: "top 98%", end: "top 58%", scrub: true } })
+      })
+      document.querySelectorAll<HTMLElement>("[data-speed]").forEach((el) => {
+        gsap.fromTo(el, { yPercent: 0 }, { yPercent: (1 - +el.dataset.speed!) * -100, ease: "none", scrollTrigger: { trigger: el, start: "top bottom", end: "bottom top", scrub: true } })
+      })
+    })
+    // pinned scenes, wide screens only: phones get the plain layout
+    mm.add("(min-width: 768px) and (prefers-reduced-motion: no-preference)", () => {
+      const hero = document.querySelector<HTMLElement>("[data-hero]")!, app = hero.querySelector<HTMLElement>("[data-app]")!
+      const top = (el: HTMLElement) => { let t = 0, e: HTMLElement | null = el; while (e && e !== hero) { t += e.offsetTop; e = e.offsetParent as HTMLElement | null } return t }
+      root.classList.add("scenes")
+      const tl = gsap.timeline({ scrollTrigger: { trigger: hero, start: "top top", end: "+=100%", pin: true, scrub: true, invalidateOnRefresh: true } })
+      tl.fromTo("[data-hero-copy]", { y: 0, opacity: 1 }, { y: -140, opacity: 0, ease: "power1.in", duration: 0.45 }, 0)
+        .fromTo(app, { rotateX: 26, scale: 0.84, y: 0 }, { rotateX: 0, scale: 1, y: () => 84 - top(app), ease: "power2.inOut", duration: 1 }, 0)
+        .to({}, { duration: 0.2 })
+      return () => root.classList.remove("scenes")
+    })
+    // roles: arrow buttons scroll the row one card at a time; trackpads and touch scroll it natively
+    {
+      const tw = document.querySelector<HTMLElement>("[data-roles] .track-wrap")!
+      const btns = [...document.querySelectorAll<HTMLButtonElement>("[data-rn]")]
+      const step = () => (tw.querySelector<HTMLElement>(".role")?.offsetWidth ?? 360) + 20
+      const box = tw.parentElement!
+      const sync = () => { box.dataset.end = String(tw.scrollLeft > tw.scrollWidth - tw.clientWidth - 4); btns[0].disabled = tw.scrollLeft < 4; btns[1].disabled = tw.scrollLeft > tw.scrollWidth - tw.clientWidth - 4 }
+      btns.forEach((b) => b.addEventListener("click", () => tw.scrollBy({ left: +b.dataset.rn! * step(), behavior: still ? "auto" : "smooth" })))
+      tw.addEventListener("scroll", sync, { passive: true }); sync()
+    }
+    // "Or install by hand": shows the npm command under the agent prompt
+    document.querySelectorAll<HTMLButtonElement>("[data-byhand]").forEach((b) => b.addEventListener("click", () => {
+      const open = b.getAttribute("aria-expanded") !== "true"
+      b.setAttribute("aria-expanded", String(open)); document.getElementById(b.getAttribute("aria-controls")!)!.hidden = !open
+      if (open) track({ name: "cta_click", props: { button: "install" } })
+    }))
+    // counts (src/lib/track.ts): links carry data-cta; "start" is counted the first time Get started comes into view
+    document.addEventListener("click", (e) => {
+      const b = (e.target as Element).closest<HTMLElement>("[data-cta]")?.dataset.cta
+      if (b === "github" || b === "docs" || b === "install") track({ name: "cta_click", props: { button: b } })
+    })
+    const startEl = document.getElementById("start")
+    if (startEl && "IntersectionObserver" in window) {
+      const io = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { io.disconnect(); track({ name: "scrolled_to_install" }) } })
+      io.observe(startEl)
+    }
+    // for screenshots of the whole page: drop every scene and sit on the end states
+    ;(window as any).__landingStill = () => mm.revert()
+
+    // plan: the line draws as you scroll. Each numbered dot, and its row in the list, lights when the line reaches it.
+    const fig = document.querySelector<HTMLElement>("[data-day]")!, ln = fig.querySelector<SVGPathElement>(".ln")!
+    const marks = [...fig.querySelectorAll<HTMLElement>("[data-f]")], band = fig.querySelector<SVGElement>(".pause")!
+    const plot = (p: number) => {
+      ln.style.strokeDashoffset = String(1 - p); ln.style.strokeDasharray = p > 0.999 ? "none" : "1 2" // a dashed non-scaling stroke stops short of its end; the long gap keeps its tail hidden
+      marks.forEach((m) => m.classList.toggle("lit", p >= +m.dataset.f! - 0.001)); band.style.opacity = p >= +ln.dataset.cap! ? "1" : "0"
+    }
+    if (still) plot(1)
+    else scroll(plot, { target: fig.querySelector(".plot")!, offset: ["start 85%", "end 50%"] })
+
+    // checked: scrolling walks the ticket down the timeline. It goes back to the Builder once, then passes, and the
+    // pill flips to merged at the end. Scrolling up walks it back.
+    {
+      const pr = document.querySelector<HTMLElement>("[data-pr]")!, pill = pr.querySelector<HTMLElement>("[data-pill]")!
+      const tm = pr.querySelector<HTMLElement>(".tm")!, tl = pr.querySelector<HTMLElement>(".tl")!, lis = [...tl.children] as HTMLElement[]
+      const path = [0, 1, 2, 0, 3, 4, 5] // timeline rows the marker visits; the 4th move is the trip back to the Builder
+      const y = (i: number) => { const d = lis[i].querySelector<HTMLElement>(".d")!; return tl.offsetTop + lis[i].offsetTop + d.offsetTop + d.offsetHeight / 2 - 7 }
+      const walk = (p: number) => {
+        const k = p * (path.length - 1), a = Math.floor(k), b = Math.min(a + 1, path.length - 1), f = k - a
+        tm.style.transform = `translateY(${y(path[a]) + (y(path[b]) - y(path[a])) * f}px)`; tm.style.opacity = "1"
+        tm.classList.toggle("back", a === 2 && f > 0)
+        lis.forEach((li, i) => li.classList.toggle("on", path.some((r, n) => r === i && n !== 3 && n <= k + 0.5)))
+        const done = k >= path.length - 1.5; pill.textContent = done ? "Merged" : "Open"; pill.classList.toggle("on", done)
+      }
+      if (still) walk(1)
+      else scroll(walk, { target: pr, offset: ["start 85%", "start 20%"] })
+    }
+
+    // #95 follows you: a chip at the edge of the screen says where the example ticket is. When a section shows #95
+    // itself, the chip hides and that spot lights up instead. No flying animation: it only follows scroll position.
+    const chip = document.querySelector<HTMLElement>("[data-t95]")!, chipS = chip.querySelector<HTMLElement>("[data-t95-s]")!
+    let docked: HTMLElement | null = null
+    const go = (sec: HTMLElement | null) => {
+      // an island that has not hydrated yet keeps its server HTML untouched, so React sees what it rendered
+      const dock = sec?.querySelector<HTMLElement>("[data-dock]") ?? null, target = dock?.offsetParent && !dock.closest("astro-island[ssr]") ? dock : null
+      if (sec) chipS.textContent = sec.dataset.step!
+      if (docked !== target) { docked?.classList.remove("docked"); target?.classList.add("docked"); docked = target }
+      chip.classList.toggle("on", !!sec && !sec.classList.contains("hero") && !target)
+    }
+    const steps = [...document.querySelectorAll<HTMLElement>("[data-step]")], seen = new Set<HTMLElement>()
+    const io = new IntersectionObserver((es) => {
+      es.forEach((e) => (e.isIntersecting ? seen.add(e.target as HTMLElement) : seen.delete(e.target as HTMLElement)))
+      go(steps.find((s) => seen.has(s)) ?? null)
+    }, { rootMargin: "-45% 0px -45% 0px" })
+    steps.forEach((s) => io.observe(s))
+
+  </script>
+
+  <style is:global>
+    :root, :root[data-theme="dark"] {
+      --bg: #0a0a09; --raise: #131312; --raise-2: #1b1b19; --line: rgba(237,236,230,.08); --line-2: rgba(237,236,230,.15);
+      --ink: #edece6; --ink-2: #b0aea4; --ink-3: #8f8d84; --mark: #37be76; --on-mark: #04200f; --warn: #f0a35e; --on-warn: #2a1405;
+      --card: linear-gradient(180deg, #161615, #111110); --shadow-card: inset 0 1px 0 rgba(255,255,255,.045), 0 1px 2px rgba(0,0,0,.4), 0 24px 48px -30px rgba(0,0,0,.8); --edge: rgba(255,255,255,.14);
+      --sans: "Geist Variable", system-ui, sans-serif; --mono: "Geist Mono Variable", ui-monospace, monospace; --display: "Inter Variable", "Geist Variable", system-ui, sans-serif; /* taste-skill-ignore: Geist Mono is the brand code face, used only for commands, paths and numbers */
+      --ease: cubic-bezier(.16,1,.3,1);
+      color-scheme: dark;
+    }
+    :root[data-theme="light"] {
+      --bg: #f6f5f1; --raise: #ffffff; --raise-2: #efeee9; --line: rgba(23,22,18,.08); --line-2: rgba(23,22,18,.15);
+      --ink: #171612; --ink-2: #57554d; --ink-3: #6b685e; --mark: #0d7b43; --on-mark: #fff; --warn: #964410; --on-warn: #fff; color-scheme: light;
+      --card: linear-gradient(180deg, #ffffff, #fbfaf7); --shadow-card: inset 0 1px 0 #fff, 0 1px 2px rgba(23,22,18,.06), 0 18px 40px -28px rgba(23,22,18,.28); --edge: rgba(255,255,255,.9);
+    }
+    html { scrollbar-color: var(--line-2) var(--bg); accent-color: var(--mark); caret-color: var(--mark); }
+    ::selection { background: color-mix(in srgb, var(--mark) 30%, transparent); }
+    :focus-visible { outline: 2px solid var(--mark); outline-offset: 3px; border-radius: 8px; }
+    p, dd { text-wrap: pretty; }
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; } /* taste-skill-ignore: commands, paths and tabular numbers */
+    .dim { color: var(--ink-2); }
+    .pr { color: var(--mark); }
+    .wrap { width: min(1180px, 100% - 32px); margin-inline: auto; }
+    .panel { background: var(--raise); border: 1px solid var(--line-2); border-radius: 16px; }
+    .skip { position: absolute; left: 12px; top: -60px; z-index: 50; background: var(--mark); color: var(--on-mark); padding: 10px 14px; border-radius: 8px; font-weight: 600; }
+    .skip:focus { top: 12px; }
+
+    .nav { position: fixed; inset: 0 0 auto; z-index: 10; background: color-mix(in srgb, var(--bg) 86%, transparent); -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2); border-bottom: 1px solid var(--line); } /* taste-skill-ignore: fixed bar over scrolling content */
+    .nav-in { display: flex; align-items: center; gap: 10px; height: 60px; }
+    section[id] { scroll-margin-top: 76px; }
+    .brand { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 19px; letter-spacing: -0.035em; }
+    .mark { width: 20px; height: 20px; color: var(--mark); }
+    @media (max-width: 374px) { .hide-xxs { display: none !important; } }
+    .beta { font: 500 11px/1 var(--sans); color: var(--mark); padding: 4px 8px; border-radius: 999px; border: 1px solid color-mix(in oklab, var(--mark) 30%, transparent); background: color-mix(in oklab, var(--mark) 12%, transparent); white-space: nowrap; }
+    .nav nav { margin-left: auto; display: flex; gap: 2px; }
+    .nav nav a, .theme { color: var(--ink-2); font-size: 14.5px; padding: 0 12px; min-height: 44px; min-width: 44px; flex: none; justify-content: center; display: inline-flex; align-items: center; border-radius: 8px; transition: color .2s; }
+    .nav nav a:hover, .theme:hover { color: var(--ink); }
+    .theme { background: none; border: 0; cursor: pointer; }
+    .theme .i-moon { display: none; } :root[data-theme="light"] .theme .i-moon { display: block; } :root[data-theme="light"] .theme .i-sun { display: none; }
+    .nav-cta { position: relative; flex: none; display: inline-flex; align-items: center; height: 36px; padding: 0 15px; border-radius: 10px; font-size: 14px; font-weight: 550; letter-spacing: -0.01em; color: var(--bg); background: var(--ink); box-shadow: inset 0 1px 0 rgba(255,255,255,.28), inset 0 -1px 0 rgba(0,0,0,.18), 0 1px 2px rgba(0,0,0,.25), 0 6px 16px -8px rgba(0,0,0,.5); transition: transform .15s, box-shadow .2s; }
+    .nav-cta::after { content: ""; position: absolute; inset: -4px; } /* 44px tap target */
+    .nav-cta:hover { transform: translateY(-1px); }
+    @media (max-width: 860px) { .hide-s { display: none !important; } .nav nav a { padding: 0 8px; } }
+    @media (max-width: 420px) { .nav-in { gap: 4px; } .nav nav a { padding: 0 6px; } .hide-xs { display: none !important; } .nav-cta { padding: 0 12px; font-size: 13.5px; } }
+
+    h1, h2, h3 { font-family: var(--display); font-optical-sizing: auto; text-wrap: balance; }
+    h1 { font-size: clamp(54px, 8.6vw, 124px); line-height: .92; letter-spacing: -0.055em; font-weight: 700; }
+    h2 { font-size: clamp(30px, 4vw, 44px); line-height: 1.04; letter-spacing: -0.045em; font-weight: 680; }
+    .eyebrow { font-size: 12.5px; letter-spacing: .02em; color: var(--ink-3); margin-bottom: 18px; }
+    h2 .w { display: inline-block; }
+    .sub { color: var(--ink-2); margin-top: 18px; max-width: 32em; font-size: clamp(17px, 1.4vw, 19px); line-height: 1.5; text-wrap: pretty; }
+    .fine { font-size: 15px; color: var(--ink-2); }
+    .center-t { text-align: center; margin-top: 18px; font-size: 13px; color: var(--ink-3); }
+    .lead { margin-bottom: clamp(32px, 4vw, 48px); }
+    .lead-2 { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 0 64px; align-items: start; }
+    .lead-2 > .eyebrow { grid-column: 1 / -1; }
+    .lead-2 .sub { margin-top: 0; }
+    .lead-side { display: grid; gap: 8px; justify-items: start; }
+    .coach-box { max-width: 640px; margin-left: auto; }
+    @media (max-width: 900px) { .lead-2 { grid-template-columns: 1fr; } .lead-2 .lead-side, .lead-2 > .sub { margin-top: 18px; } .coach-box { margin-left: 0; } }
+    .more-l { display: inline-flex; align-items: center; min-height: 44px; color: var(--mark); font-weight: 500; text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+
+    /* hero */
+    .hero { padding-top: clamp(116px, 12vw, 160px); position: relative; }
+    .hero-copy { text-align: center; display: flex; flex-direction: column; align-items: center; position: relative; z-index: 1; }
+    .hero h1 { max-width: 9.5em; }
+    .lede { font-size: clamp(18px, 1.6vw, 22px); color: var(--ink-2); margin-top: 30px; max-width: 30em; text-wrap: pretty; }
+    .stage { position: relative; width: min(1320px, 100% - 32px); margin: clamp(56px, 6vw, 88px) auto 0; perspective: 1800px; }
+    .app { position: relative; transform-origin: 50% 0; will-change: transform; }
+    .app .hw { max-width: none; }
+    .scenes .hero { height: 100svh; overflow: hidden; }
+    .scenes .hero > .fine { display: none; }
+    .cta { display: flex; flex-direction: column; align-items: center; margin-top: 36px; width: 100%; }
+    .facts-line { margin-top: 20px; font-size: 14px; color: var(--ink-2); }
+    .chap { position: relative; padding-top: clamp(72px, 8vw, 120px); }
+    .cc-cap { font-size: 14.5px; color: var(--ink-2); margin-bottom: 12px; } .cc-cap .mono { color: var(--mark); margin-right: 6px; }
+
+    /* roles: one long row */
+    .track-box { position: relative; }
+    .track-box::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 40px; pointer-events: none; background: linear-gradient(to right, transparent, var(--bg)); transition: opacity .2s; }
+    .track-box[data-end="true"]::after { opacity: 0; }
+    .track-wrap { overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: max(16px, (100vw - 1180px) / 2); scrollbar-width: none; overscroll-behavior-x: contain; }
+    .track-wrap::-webkit-scrollbar { display: none; }
+    .roles .lead-side { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
+    .roles-nav { flex: none; display: flex; gap: 8px; }
+    .rn { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 999px; border: 0; background: var(--card); box-shadow: var(--shadow-card), inset 0 0 0 1px var(--line-2); color: var(--ink); cursor: pointer; transition: box-shadow .2s, opacity .2s; }
+    .rn:hover:not(:disabled) { box-shadow: var(--shadow-card), inset 0 0 0 1px color-mix(in srgb, var(--ink) 35%, transparent); }
+    .rn:disabled { opacity: .35; cursor: default; }
+    /* a grid with a shared row for each part, so every card's title, job and divider line up whatever the text length */
+    .track { display: grid; grid-auto-flow: column; grid-auto-columns: min(84vw, 340px); padding-top: 8px !important; grid-template-rows: auto auto 1fr; column-gap: 12px; width: max-content; padding: 4px max(16px, (100vw - 1180px) / 2) 24px; }
+    .role { grid-row: span 3; display: grid; grid-template-rows: subgrid; scroll-snap-align: start; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-card); border-radius: 20px; padding: 24px 22px 14px; }
+    .role h3 { font-size: 22px; line-height: 1.15; display: flex; align-items: flex-end; letter-spacing: -0.025em; font-weight: 640; }
+    .role-j { font-size: 16px; color: var(--ink-2); margin-top: 12px; line-height: 1.45; }
+    .role .rc { margin-top: 24px; background: none; border: 0; border-top: 1px solid var(--line-2); border-radius: 0; padding: 16px 0 0; } /* taste-skill-ignore: rule inside a data-ui product fragment */
+    @media (min-width: 768px) { .track { grid-auto-columns: calc((min(1180px, 100vw - 32px) - 20px) / 2); column-gap: 20px; } .role { padding: 26px 28px 14px; } .role-j { font-size: 16px; } }
+    @media (min-width: 1024px) { .track { grid-auto-columns: calc((min(1180px, 100vw - 32px) - 40px) / 3); } }
+    @media (max-width: 560px) { .roles .lead-side { flex-direction: column; align-items: flex-start; gap: 16px; } }
+
+    /* more: six small cards, and the skills tiles, share one surface */
+    .more-h { max-width: 12em; }
+    .feat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .feat-c, .sk-t { position: relative; isolation: isolate; overflow: hidden; padding: 24px 24px 26px; border-radius: 18px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-card); }
+    .feat-c::before, .sk-t::before { content: ""; position: absolute; inset: 0 12% auto; height: 1px; background: linear-gradient(90deg, transparent, var(--edge), transparent); opacity: .5; } /* light catching the top edge */
+    .feat-i { display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px; color: var(--mark); background: linear-gradient(180deg, color-mix(in srgb, var(--mark) 15%, var(--raise)), color-mix(in srgb, var(--mark) 5%, var(--raise))); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mark) 24%, transparent), inset 0 1px 0 color-mix(in srgb, #fff 14%, transparent), 0 1px 2px rgba(0,0,0,.2); }
+    .feat-c h3 { font: 600 18px/1.25 var(--display); letter-spacing: -0.02em; margin-top: 20px; }
+    .feat-c p { font-size: 15px; line-height: 1.5; color: var(--ink-2); margin-top: 6px; text-wrap: pretty; }
+    .feat-c code { color: var(--mark); font-size: .88em; }
+    @media (max-width: 1023px) { .feat { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 600px) { .feat { grid-template-columns: minmax(0, 1fr); gap: 12px; } .feat-c { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 2px 16px; padding: 20px; } .feat-c .feat-i { grid-row: span 2; } .feat-c h3 { margin-top: 0; font-size: 17px; } .feat-c p { margin-top: 0; } }
+
+    /* shared splits */
+    .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: clamp(32px, 6vw, 96px); align-items: center; }
+    .split.rev .split-t { order: 2; }
+    .split.top { align-items: start; }
+    .split-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+    .split-note { margin-top: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+    .split-t .more-l { margin-top: 16px; }
+    .safety-note { margin-top: 24px; max-width: 34em; }
+    @media (max-width: 900px) { .split, .split-2 { grid-template-columns: minmax(0, 1fr); } .split.rev .split-t { order: 0; } }
+
+    /* checked: PR timeline */
+    .prc { position: relative; overflow: hidden; }
+    .pr-head { display: flex; gap: 16px; justify-content: space-between; align-items: flex-start; padding: 20px 22px; border-bottom: 1px solid var(--line); } /* taste-skill-ignore: rule inside a data-ui product fragment */
+    .pr-title { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
+    .pr-sub { font-size: 12.5px; color: var(--ink-2); margin-top: 4px; }
+    .pill { font-size: 13px; font-weight: 500; padding: 5px 12px; border-radius: 99px; color: var(--mark); border: 1px solid color-mix(in srgb, var(--mark) 40%, transparent); transition: background .3s, color .3s; }
+    .pill.on { background: var(--mark); color: var(--on-mark); }
+    .tl { padding: 12px 22px 18px; position: relative; }
+    .tl::before { content: ""; position: absolute; left: 26px; top: 28px; bottom: 32px; width: 2px; background: var(--line); }
+    .tl li { position: relative; display: grid; grid-template-columns: 10px 104px 1fr; gap: 16px; align-items: center; padding: 10px 0; }
+    .who { font-size: 13px; color: var(--ink-3); }
+    .tl .d { width: 10px; height: 10px; border-radius: 50%; background: var(--raise); border: 2px solid var(--ink-3); }
+    .tl .d.ok { background: var(--mark); border-color: var(--mark); }
+    .tl .d.warn { background: var(--warn); border-color: var(--warn); }
+    .tl p { font-size: 15px; }
+    .tl b { color: var(--warn); font-weight: 600; }
+    .tl .end p { color: var(--mark); font-weight: 500; }
+    .vb { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--ink-3); overflow-wrap: anywhere; }
+    .js .tl li { opacity: 0; transform: translateY(8px); transition: opacity .25s, transform .25s var(--ease); }
+    .js .tl li.on { opacity: 1; transform: none; }
+    .tm { position: absolute; left: 20px; top: 0; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--mark); opacity: 0; pointer-events: none; transition: border-color .2s; }
+    .tm.back { border-color: var(--warn); }
+
+    /* review and coach cards */
+    .learn, .ev-card { padding: 20px 22px 8px; }
+    .ct-who { font-weight: 600; padding-bottom: 12px; border-bottom: 1px solid var(--line); } /* taste-skill-ignore: rule inside a data-ui product fragment */
+    .l-row { display: grid; grid-template-columns: 70px 1fr; gap: 14px; padding: 15px 0; font-size: 15px; }
+    .l-row + .l-row { border-top: 1px solid var(--line); } /* taste-skill-ignore: rule inside a data-ui product fragment */
+    .l-k { font-size: 13px; color: var(--ink-3); padding-top: 2px; }
+    .warn-t { color: var(--warn); font-weight: 600; margin-right: 6px; }
+    .diff { font-size: 13px; line-height: 1.9; white-space: pre-wrap; border-radius: 10px; overflow: hidden; }
+    .diff > span { display: block; padding: 2px 10px; }
+    .ev-card .diff { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .del { background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--warn); }
+    .add { background: color-mix(in srgb, var(--mark) 11%, transparent); color: var(--mark); }
+
+    /* plan: day chart */
+    .dayc .plot, .dayc .axis { max-width: 1060px; }
+    .ylab { font-size: 13px; color: var(--ink-3); margin-bottom: 12px; }
+    .plot { position: relative; height: clamp(170px, 22vw, 260px); margin-left: 34px; }
+    .chart { display: block; width: 100%; height: 100%; overflow: visible; }
+    .base { stroke: var(--line-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
+    .yt { position: absolute; right: calc(100% + 8px); translate: 0 -50%; font-size: 12px; color: var(--ink-3); }
+    .gx { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+    .pause { fill: color-mix(in srgb, var(--warn) 9%, transparent); }
+    .capl { stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 6 6; vector-effect: non-scaling-stroke; }
+    .ln { fill: none; stroke: var(--mark); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+    .js .ln { stroke-dasharray: 1 2; stroke-dashoffset: 1; } .js .pause { opacity: 0; transition: opacity .4s; }
+    .ev { position: absolute; width: 22px; height: 22px; translate: -50% -50%; border-radius: 50%; display: grid; place-items: center; font-size: 11.5px; font-weight: 600; background: var(--bg); color: var(--ink-3); border: 1.5px solid var(--line-2); transition: color .25s, border-color .25s, background .25s, scale .35s var(--ease); }
+    .ev.lit { color: var(--on-mark); background: var(--mark); border-color: var(--mark); scale: 1.08; }
+    .ev { box-shadow: 0 0 0 4px var(--bg); } /* a gap in the line around each marker */
+    .ev.cap { z-index: 1; }
+    .ev.cap.lit { color: var(--on-warn); background: var(--warn); border-color: var(--warn); scale: 1.3; box-shadow: 0 0 0 4px var(--bg), 0 0 0 9px color-mix(in srgb, var(--warn) 22%, transparent); }
+    .events li.cap.lit .evn { background: var(--warn); border-color: var(--warn); color: var(--on-warn); }
+    .events li.cap.lit { color: var(--ink); }
+    .axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-3); margin: 8px 0 0 34px; }
+    .caplabel { position: absolute; right: 0; translate: 0 calc(-100% - 4px); font-size: 13px; color: var(--warn); }
+    .events { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 24px; margin-top: 28px; }
+    .events li { display: flex; gap: 12px; font-size: 14.5px; color: var(--ink-3); padding: 8px 0; transition: color .3s; }
+    .events li.lit { color: var(--ink-2); }
+    .events li.lit .evn { background: var(--mark); color: var(--on-mark); }
+    .events li .mono { color: var(--ink); font-size: 13px; min-width: 44px; padding-top: 1px; }
+    .events li .evn { min-width: 0; width: 20px; height: 20px; flex: none; border-radius: 50%; border: 1.5px solid var(--mark); display: grid; place-items: center; font-size: 11px; padding: 0; }
+    .dayc .fine { margin-top: 20px; }
+
+    /* anywhere */
+    .cmds { margin-top: 28px; display: grid; }
+    .cmds div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 16px; padding: 9px 0; align-items: baseline; }
+    .cmds dt { font-size: 13.5px; color: var(--mark); overflow-wrap: anywhere; }
+    .cmds dd { font-size: 14.5px; color: var(--ink-2); }
+    .chan { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 28px; }
+    .chan li { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 10px 7px 7px; border-radius: 12px; font-size: 14px; font-weight: 500; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-card); white-space: nowrap; }
+    .chan-i { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 8px; background: var(--raise-2); box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 color-mix(in srgb, #fff 8%, transparent); }
+    .chan .ico { width: 16px; height: 16px; color: var(--ink); }
+    .tag { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--ink-3); padding: 1px 7px; border-radius: 99px; background: var(--raise-2); }
+    @media (max-width: 520px) { .cmds div { grid-template-columns: 1fr; gap: 2px; } .chan { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    /* skills: flat, featured cards reuse .feat-c */
+    .sk-a { color: inherit; text-decoration: none; }
+    .sk-a::after { content: ""; position: absolute; inset: 0; }
+    .sk-feat .feat-c:hover { border-color: color-mix(in srgb, var(--mark) 30%, var(--line)); }
+    .sk-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 48px; border-top: 1px solid var(--line); }
+    .sk-rows > li { display: flex; align-items: baseline; gap: 16px; padding: 20px 0; border-bottom: 1px solid var(--line); }
+    .sk-row { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; text-decoration: none; }
+    .sk-nm { font: 600 18px/1.25 var(--display); letter-spacing: -0.02em; color: var(--ink); }
+    .sk-ln { font-size: 15px; line-height: 1.5; color: var(--ink-2); }
+    .sk-row:hover .sk-nm { color: var(--mark); }
+    @media (max-width: 760px) { .sk-rows { grid-template-columns: minmax(0, 1fr); } }
+    .sk-by { flex: none; font-size: 12px; color: var(--ink-3); text-decoration: none; }
+    .sk-by:hover { color: var(--mark); }
+    .sk-cred { margin-top: 14px; font-size: 13px; line-height: 1.8; color: var(--ink-3); }
+    .sk-cred a { color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--line); }
+    .sk-cred a:hover { color: var(--ink); border-color: var(--mark); }
+    .sk-rest { margin-top: 28px; max-width: 62em; font-size: 15px; line-height: 2; color: var(--ink-3); text-wrap: pretty; }
+    .sk-rest a { white-space: nowrap; color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--line); }
+    .sk-rest a:hover { color: var(--ink); border-color: var(--mark); }
+    /* skills: one tile per group */
+    .sk-grid { columns: 2; column-gap: 16px; }
+    .sk-grid > li { break-inside: avoid; margin-bottom: 16px; }
+    .sk-t { padding: 22px 22px 10px; }
+    .sk-h { display: flex; align-items: center; gap: 12px; font: 600 17px/1.2 var(--display); letter-spacing: -0.02em; }
+    .sk-n { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--ink-3); padding: 2px 9px; border-radius: 99px; background: var(--raise-2); box-shadow: inset 0 0 0 1px var(--line); }
+    .sk-l { margin-top: 14px; }
+    .sk-l > li + li { border-top: 1px solid var(--line); }
+    .sk-d summary { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) 14px; align-items: baseline; gap: 4px 14px; padding: 12px 0; cursor: pointer; list-style: none; }
+    .sk-d summary::-webkit-details-marker { display: none; }
+    .sk-k { font-size: 12.5px; color: var(--ink); white-space: nowrap; }
+    .sk-one { font-size: 13.5px; line-height: 1.45; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sk-c { align-self: center; color: var(--ink-3); transition: transform .2s; }
+    .sk-d summary:hover .sk-one, .sk-d summary:hover .sk-c { color: var(--ink-2); }
+    .sk-d summary:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; border-radius: 6px; }
+    .sk-d[open] .sk-c { transform: rotate(180deg); }
+    .sk-d[open] .sk-one { white-space: normal; color: var(--ink-2); }
+    .sk-more { padding: 0 0 14px; font-size: 13.5px; line-height: 1.55; color: var(--ink-3); }
+    .sk-more p + p { margin-top: 10px; }
+    .sk-links { display: flex; gap: 16px; }
+    .sk-all { display: block; padding: 12px 0 14px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 500; color: var(--mark); text-decoration: none; }
+    .sk-all:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .sk-links a { font-size: 13px; font-weight: 500; color: var(--mark); text-decoration: none; }
+    .sk-links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    @media (max-width: 1023px) { .sk-grid { columns: 1; } }
+    @media (max-width: 600px) { .sk-grid > li { margin-bottom: 12px; } .sk-t { padding: 18px 18px 8px; } .sk-d summary { grid-template-columns: minmax(0, 1fr) 14px; } .sk-k { grid-column: 1; } .sk-one { grid-column: 1; grid-row: 2; } .sk-c { grid-column: 2; grid-row: 1 / 3; } }
+
+    /* close: one centred line, the command, three steps */
+    .close { position: relative; isolation: isolate; overflow: hidden; padding: clamp(112px, 12vw, 180px) 0 clamp(56px, 6vw, 88px); }
+    .close::after { content: ""; position: absolute; inset: 0; z-index: -1; background-image: radial-gradient(color-mix(in srgb, var(--ink) 16%, transparent) 1px, transparent 1.3px); background-size: 22px 22px; -webkit-mask-image: radial-gradient(48% 62% at 50% 34%, #000, transparent 75%); mask-image: radial-gradient(48% 62% at 50% 34%, #000, transparent 75%); opacity: .55; pointer-events: none; }
+    .close-in { display: flex; flex-direction: column; align-items: center; text-align: center; }
+    .close .eyebrow { color: var(--mark); }
+    .close h2 { max-width: 13em; }
+    .close .close-l { margin-top: 36px; }
+    .steps li > .st { font-weight: 550; color: var(--ink); font-size: 15.5px; letter-spacing: -0.01em; }
+    .cta > .inst { box-shadow: 0 0 0 6px color-mix(in srgb, var(--mark) 7%, transparent); } /* the two setup boxes keep the only green glow */
+    .inst.big { --p: 22px; padding-block: 8px; padding-right: 8px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow-card), 0 0 0 6px color-mix(in srgb, var(--mark) 7%, transparent); }
+    .inst.big .inst-cmd { font-size: 16px; }
+    @media (max-width: 520px) { .inst.big { --p: 14px; padding: 6px 6px 6px 14px; } .inst.big .inst-cmd { font-size: 12px; } }
+    .steps { margin-top: 48px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; width: min(900px, 100%); counter-reset: s; }
+    .steps li { counter-increment: s; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; }
+    .steps li::before { content: counter(s); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font: 600 12px var(--mono); color: var(--ink); background: var(--card); box-shadow: var(--shadow-card), inset 0 0 0 1px var(--line-2); margin-bottom: 6px; }
+    .steps li > .mono { font-size: 13.5px; color: var(--ink); overflow-wrap: anywhere; }
+    .steps li > span:last-child { font-size: 14.5px; color: var(--ink-2); line-height: 1.45; text-wrap: balance; }
+    .steps li > span:last-child .mono { font-size: 13px; color: var(--ink); }
+    .req { margin-top: 44px; font-size: 14.5px; color: var(--ink-3); max-width: 46em; text-wrap: balance; }
+    .req { line-height: 1.6; }
+    .req + .req { margin-top: 12px; }
+    .req a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; padding-block: 12px; } /* inline, so both lines keep one spacing; the padding keeps a tall tap area */
+    @media (max-width: 760px) { .steps { grid-template-columns: minmax(0, 1fr); gap: 22px; margin-top: 40px; } }
+
+    /* #95 chip: follows the example ticket down the page */
+    .t95 { position: fixed; left: 24px; bottom: 24px; z-index: 20; display: inline-flex; align-items: center; gap: 10px; max-width: calc(100vw - 48px); padding: 9px 14px; border-radius: 12px; background: var(--raise); border: 1px solid var(--line-2); font-size: 13.5px; pointer-events: none; opacity: 0; transform: translateY(12px); transition: opacity .3s, transform .4s var(--ease); }
+    .t95.on { opacity: 1; transform: none; }
+    @media (max-width: 1839px) { .t95 { display: none; } } /* it only fits in the side gutter of a very wide screen; anywhere else it covers text */
+    .t95-n { color: var(--mark); font-size: 12.5px; }
+    .t95-t { font-weight: 500; white-space: nowrap; }
+    .t95-s { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 10px; border-left: 1px solid var(--line-2); } /* taste-skill-ignore: divider inside a floating chip */
+    [data-dock] { border-radius: 6px; transition: background .4s, color .4s, box-shadow .4s; }
+    :root[data-theme="light"] [data-dock].docked, :root[data-theme="light"] .dial-row[data-v="auto"] .dr-state { color: #0a6638; } /* 5.6:1 on the tint; brand green there is 4.2:1 */
+    [data-dock].docked { color: var(--mark); background: color-mix(in srgb, var(--mark) 12%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--mark) 12%, transparent); } /* taste-skill-ignore: a highlight ring, not elevation */
+    .events li[data-dock].docked { box-shadow: none; padding-inline: 8px; margin-inline: -8px; } /* taste-skill-ignore: a highlight ring, not elevation */
+
+    .foot { margin-top: 24px; }
+    .foot-in { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 32px 0 48px; font-size: 14px; }
+    .big-brand { font-size: 28px; } .big-brand .mark { width: 28px; height: 28px; }
+    .foot nav { margin-left: auto; display: flex; align-items: center; gap: 20px; }
+    .foot nav a { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+
+
+    @media (max-width: 560px) {
+      .panel, .ev-card, .learn { border-radius: 14px; }
+      .ev-card, .learn { padding: 14px 14px 4px; }
+      .l-row { grid-template-columns: 58px minmax(0, 1fr); gap: 10px; padding: 12px 0; }
+      .pr-head { padding: 14px; } .tl { padding: 8px 14px 14px; } .tl::before { left: 18px; }
+      .tm { left: 12px; }
+      .co-acts { padding-bottom: 12px; }
+      .rc-rows div { grid-template-columns: 76px minmax(0, 1fr); gap: 10px; }
+      .hw-card { padding: 16px; }
+      .dial-row { font-size: 14.5px; }
+      .seg { display: flex; } .seg-b { flex: 1; padding: 0 8px; }
+      .foot-in { padding: 24px 0 40px; }
+    }
+    @media (max-width: 760px) {
+      .tl li { grid-template-columns: 10px 1fr; gap: 2px 14px; }
+      .tl .d { grid-row: 1 / 3; align-self: start; margin-top: 5px; }
+      .tl .who, .tl p { grid-column: 2; }
+      .axis span:nth-child(even) { visibility: hidden; }
+      .foot-in { flex-direction: column; align-items: flex-start; }
+      .foot nav { margin-left: 0; width: 100%; justify-content: space-between; gap: 8px; font-size: 15px; }
+      .foot nav a { justify-content: flex-start; }
+      .plot, .axis { margin-left: 32px; }
+      .events li { font-size: 14px; }
+      .sub { font-size: 17px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .js .tl li { opacity: 1; transform: none; transition: none; }
+      .tm { display: none; }
+      .js .ln { stroke-dasharray: none; } .js .pause { opacity: 1; transition: none; }
+      .t95 { transition: none; }
+      .co-w, .term-line, .tk-ev, .ev, .events li, .pill, .hw-dot, .tk-chip { transition: none !important; }
+    }
+  </style>
+</body>
+</html>
