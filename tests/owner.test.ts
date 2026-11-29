@@ -18,7 +18,10 @@ test("owner-only: Jev frees words that are only product words; hard rules and no
   const run = { title: "Publish the Play Store release", done_when: "submit it in Play Console" }
   const hard = { title: "Fix Orion's invite RSVP page", done_when: "" }
   const plain = { title: "Add a copy button", done_when: "" }
-  const v = await ownerVerdicts([free, run, hard, plain], stub((s) => s.includes("Play Store")))
+  const v = await ownerVerdicts(
+    [free, run, hard, plain],
+    stub((s) => s.includes("Play Store")),
+  )
   const key = (t: { title: string; done_when: string }) => `${t.title} ${t.done_when}`.trim()
   const ctx = (t: { title: string }) => ({ title: t.title })
   assert.equal(needsOwner(key(free), v, ctx(free)), false, "Jev: agent-ok")
@@ -53,8 +56,16 @@ test("owner_words: off (projects/dobby.md) frees the soft words for dobby only; 
   const p = titles.map((title) => addTicket(db, { project: "tally", title }).id)
   const o = addTicket(db, { project: "dobby", title: "Owner: rename the repo" }).id
   db.prepare("UPDATE tickets SET status='backlog'").run()
-  assert.deepEqual(splitBacklog(db, "dobby").pickable.map((t) => t.id).sort(), [...f].sort())
-  assert.deepEqual(splitBacklog(db, "dobby").owner.map((t) => t.id), [o])
+  assert.deepEqual(
+    splitBacklog(db, "dobby")
+      .pickable.map((t) => t.id)
+      .sort(),
+    [...f].sort(),
+  )
+  assert.deepEqual(
+    splitBacklog(db, "dobby").owner.map((t) => t.id),
+    [o],
+  )
   assert.deepEqual(splitBacklog(db, "tally").pickable, [])
   assert.equal(splitBacklog(db, "tally").owner.length, 3)
   assert.match(queueTicket(db, f[0]), /queued/)

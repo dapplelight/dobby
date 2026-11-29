@@ -15,11 +15,12 @@ const { setKv } = await import("../src/chat/common.ts")
 const { open } = await import("../src/db.ts")
 
 type Call = { method: string; body: any; auth: string }
-const stub = (calls: Call[], fail: Record<string, string> = {}) => (async (url: URL, init: RequestInit) => {
-  const method = String(url).split("/").pop()!
-  calls.push({ method, body: JSON.parse(String(init.body)), auth: String((init.headers as Record<string, string>).authorization) })
-  return new Response(JSON.stringify(fail[method] ? { ok: false, error: fail[method] } : { ok: true, ts: `100.${calls.length}`, channel: "C1" }))
-}) as unknown as typeof fetch
+const stub = (calls: Call[], fail: Record<string, string> = {}) =>
+  (async (url: URL, init: RequestInit) => {
+    const method = String(url).split("/").pop()!
+    calls.push({ method, body: JSON.parse(String(init.body)), auth: String((init.headers as Record<string, string>).authorization) })
+    return new Response(JSON.stringify(fail[method] ? { ok: false, error: fail[method] } : { ok: true, ts: `100.${calls.length}`, channel: "C1" }))
+  }) as unknown as typeof fetch
 const tick = () => new Promise((r) => setTimeout(r, 20))
 
 const db = open()
@@ -28,7 +29,17 @@ for (const c of ["needs-you", "assistant", "daily-update", "system-status", "dob
 
 test("post: the role's name and icon, Block Kit buttons, the owner pinged in #needs-you", async () => {
   const calls: Call[] = []
-  const id = await sl.post(db, { kind: "approval" }, "Ticket **12** is ready", [{ text: "Approve", data: "approve 12" }, { text: "Decline", data: "decline 12" }, { text: "Open", data: "", url: "https://example.com/pr/1" }], stub(calls))
+  const id = await sl.post(
+    db,
+    { kind: "approval" },
+    "Ticket **12** is ready",
+    [
+      { text: "Approve", data: "approve 12" },
+      { text: "Decline", data: "decline 12" },
+      { text: "Open", data: "", url: "https://example.com/pr/1" },
+    ],
+    stub(calls),
+  )
   assert.equal(id, "100.1")
   const [c] = calls
   assert.equal(c.method, "chat.postMessage")
@@ -37,7 +48,14 @@ test("post: the role's name and icon, Block Kit buttons, the owner pinged in #ne
   assert.match(c.body.icon_url, /twemoji.*\.png$/)
   assert.match(c.body.text, /^<@UOWNER> Ticket \*12\* is ready$/)
   const els = c.body.blocks[1].elements
-  assert.deepEqual(els.map((e: any) => [e.text.text, e.value, e.style, e.url]), [["Approve", "approve 12", "primary", undefined], ["Decline", "decline 12", "danger", undefined], ["Open", undefined, undefined, "https://example.com/pr/1"]])
+  assert.deepEqual(
+    els.map((e: any) => [e.text.text, e.value, e.style, e.url]),
+    [
+      ["Approve", "approve 12", "primary", undefined],
+      ["Decline", "decline 12", "danger", undefined],
+      ["Open", undefined, undefined, "https://example.com/pr/1"],
+    ],
+  )
   assert.ok(!JSON.stringify(c.body).includes("xoxb")) // the token travels only in the header
   assert.equal(c.auth, "Bearer xoxb-test-token-1234")
 })
@@ -49,7 +67,10 @@ test("post: a ticket's first message is the thread root, later ones reply in it,
   await sl.post(db, e("check"), "Checking", undefined, stub(calls))
   assert.equal(calls[0].body.thread_ts, undefined)
   assert.equal(calls[1].body.thread_ts, "100.1")
-  assert.deepEqual(calls.map((c) => c.body.username), ["Engineering Manager · dobby", "Tester · dobby"])
+  assert.deepEqual(
+    calls.map((c) => c.body.username),
+    ["Engineering Manager · dobby", "Tester · dobby"],
+  )
 })
 
 test("post: no channel yet is an error that says what to run", async () => {
@@ -69,16 +90,31 @@ test("upsert: first call posts, later calls edit, a deleted message posts again"
   const a = await sl.upsert(db, "k1", { kind: "approval" }, "one", undefined, stub(calls))
   const b = await sl.upsert(db, "k1", { kind: "approval" }, "two", undefined, stub(calls))
   assert.equal(a, b)
-  assert.deepEqual(calls.map((c) => c.method), ["chat.postMessage", "chat.update"])
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["chat.postMessage", "chat.update"],
+  )
   const again: Call[] = []
   await sl.upsert(db, "k1", { kind: "approval" }, "three", undefined, stub(again, { "chat.update": "message_not_found" }))
-  assert.deepEqual(again.map((c) => c.method), ["chat.update", "chat.postMessage"])
+  assert.deepEqual(
+    again.map((c) => c.method),
+    ["chat.update", "chat.postMessage"],
+  )
 })
 
 test("tap: the owner's tap rewrites the card and reaches handle; another user is ignored; a fast second tap runs once", async () => {
-  const got: any[] = [], calls: Call[] = []
+  const got: any[] = [],
+    calls: Call[] = []
   let release = () => {}
-  const feed = sl.makeFeed(db, (o) => new Promise<void>((r) => { got.push(o); release = r }), stub(calls))
+  const feed = sl.makeFeed(
+    db,
+    (o) =>
+      new Promise<void>((r) => {
+        got.push(o)
+        release = r
+      }),
+    stub(calls),
+  )
   const tap = { value: "approve 7", ts: "1.1", channel: "C-needs-you", user: "UOWNER", text: "Needs you", blocks: [{ type: "section" }, { type: "actions" }] }
   await feed.tap({ ...tap, user: "UOTHER" })
   await tick()
@@ -92,13 +128,21 @@ test("tap: the owner's tap rewrites the card and reaches handle; another user is
   assert.deepEqual(got[0].components, [{ type: "actions" }])
   assert.equal(calls[0].method, "chat.update") // buttons replaced by the ack line before the work starts
   assert.match(calls[0].body.text, /^Needs you\n\n→ Merging/)
-  release(); await first
+  release()
+  await first
 })
 
 test("tap: the rewritten card keeps its line breaks from the section block, not Slack's flat message.text", async () => {
   const calls: Call[] = []
   const feed = sl.makeFeed(db, async () => {}, stub(calls))
-  await feed.tap({ value: "approve 8", ts: "2.2", channel: "C-needs-you", user: "UOWNER", text: "What happened: x Why: y", blocks: [{ type: "section", text: { text: "What happened: x\nWhy: y" } }, { type: "actions" }] })
+  await feed.tap({
+    value: "approve 8",
+    ts: "2.2",
+    channel: "C-needs-you",
+    user: "UOWNER",
+    text: "What happened: x Why: y",
+    blocks: [{ type: "section", text: { text: "What happened: x\nWhy: y" } }, { type: "actions" }],
+  })
   await tick()
   assert.match(calls[0].body.text, /^What happened: x\nWhy: y\n\n→ /)
 })
@@ -116,7 +160,9 @@ test("answerTap: writes the result into the tapped message; a failed action keep
 
 test("messages: only the owner, #assistant or a DM is a question, a brainstorm thread is a brain message, @dobby once", async () => {
   const got: any[] = []
-  const feed = sl.makeFeed(db, async (o) => { got.push(o) })
+  const feed = sl.makeFeed(db, async (o) => {
+    got.push(o)
+  })
   setKv(db, "slack:brain:C-dobby-ideas:9.9", "5")
   feed.message({ text: "what's waiting?", channel: "C-assistant", ts: "1", user: "UOTHER" })
   feed.message({ text: "what's waiting?", channel: "C-assistant", ts: "2", user: "UOWNER" })
@@ -125,12 +171,18 @@ test("messages: only the owner, #assistant or a DM is a question, a brainstorm t
   feed.message({ text: "go", channel: "C-dobby-ideas", ts: "4", threadTs: "9.9", user: "UOWNER" })
   feed.message({ text: "hello", channel: "D123", ts: "5", user: "UOWNER" })
   await tick()
-  assert.deepEqual(got, [{ kind: "ask", text: "what's waiting?" }, { kind: "brain", thread: "C-dobby-ideas:9.9", text: "go" }, { kind: "ask", text: "hello", dm: "D123" }])
+  assert.deepEqual(got, [
+    { kind: "ask", text: "what's waiting?" },
+    { kind: "brain", thread: "C-dobby-ideas:9.9", text: "go" },
+    { kind: "ask", text: "hello", dm: "D123" },
+  ])
 })
 
 test("reactions: thumbs up or down by the owner on an ideas channel only", async () => {
   const got: any[] = []
-  const feed = sl.makeFeed(db, async (o) => { got.push(o) })
+  const feed = sl.makeFeed(db, async (o) => {
+    got.push(o)
+  })
   const r = { emoji: "+1", ts: "7.7", channel: "C-dobby-ideas", user: "UOWNER", added: true }
   feed.reaction({ ...r, user: "UOTHER" })
   feed.reaction({ ...r, channel: "C-needs-you" })
@@ -139,28 +191,45 @@ test("reactions: thumbs up or down by the owner on an ideas channel only", async
   feed.reaction(r)
   feed.reaction({ ...r, emoji: "-1" })
   await tick()
-  assert.deepEqual(got, [{ kind: "react", messageId: "7.7", channelId: "C-dobby-ideas", up: true }, { kind: "react", messageId: "7.7", channelId: "C-dobby-ideas", up: false }])
+  assert.deepEqual(got, [
+    { kind: "react", messageId: "7.7", channelId: "C-dobby-ideas", up: true },
+    { kind: "react", messageId: "7.7", channelId: "C-dobby-ideas", up: false },
+  ])
 })
 
 test("attach: Chat SDK events become feed calls", async () => {
   const seen: any[] = []
-  const feed = { tap: async (t: any) => void seen.push(["tap", t.value, t.ts, t.channel, t.user]), message: (m: any) => void seen.push(["msg", m.text, m.channel, m.threadTs]), reaction: (r: any) => void seen.push(["react", r.emoji, r.channel]) } as never
+  const feed = {
+    tap: async (t: any) => void seen.push(["tap", t.value, t.ts, t.channel, t.user]),
+    message: (m: any) => void seen.push(["msg", m.text, m.channel, m.threadTs]),
+    reaction: (r: any) => void seen.push(["react", r.emoji, r.channel]),
+  } as never
   const h: Record<string, any> = {}
-  sl.attach({ onAction: (f: any) => (h.action = f), onNewMessage: (_re: any, f: any) => (h.message = f), onNewMention: (f: any) => (h.mention = f), onReaction: (f: any) => (h.reaction = f) } as never, feed)
+  sl.attach(
+    { onAction: (f: any) => (h.action = f), onNewMessage: (_re: any, f: any) => (h.message = f), onNewMention: (f: any) => (h.mention = f), onReaction: (f: any) => (h.reaction = f) } as never,
+    feed,
+  )
   await h.action({ value: "approve 3", messageId: "1.1", user: { userId: "UOWNER" }, raw: { channel: { id: "C9" }, message: { ts: "1.2", text: "Card" } } })
   h.message({}, { text: "hi", author: { userId: "UOWNER" }, raw: { channel: "C2", ts: "2.1", thread_ts: "2.1", text: "hi" } })
   h.mention({}, { text: "yo", author: { userId: "UOWNER" }, raw: { channel: "C2", ts: "3.1", thread_ts: "2.1", text: "yo" } })
   h.reaction({ rawEmoji: "-1", messageId: "4.1", user: { userId: "UOWNER" }, added: true, raw: { item: { channel: "C3" } } })
-  assert.deepEqual(seen, [["tap", "approve 3", "1.2", "C9", "UOWNER"], ["msg", "hi", "C2", undefined], ["msg", "yo", "C2", "2.1"], ["react", "-1", "C3"]])
+  assert.deepEqual(seen, [
+    ["tap", "approve 3", "1.2", "C9", "UOWNER"],
+    ["msg", "hi", "C2", undefined],
+    ["msg", "yo", "C2", "2.1"],
+    ["react", "-1", "C3"],
+  ])
 })
 
-const setupStub = (calls: Call[], channels: any[] = [], fail: Record<string, string> = {}) => (async (url: URL, init: RequestInit) => {
-  const method = String(url).split("/").pop()!, body = JSON.parse(String(init.body))
-  calls.push({ method, body, auth: "" })
-  if (fail[method]) return new Response(JSON.stringify({ ok: false, error: fail[method] }))
-  const out: Record<string, any> = { "auth.test": { team: "Acme", user_id: "UBOT" }, "conversations.list": { channels }, "conversations.create": { channel: { id: `CNEW-${body.name}` } } }
-  return new Response(JSON.stringify({ ok: true, ...out[method] }))
-}) as unknown as typeof fetch
+const setupStub = (calls: Call[], channels: any[] = [], fail: Record<string, string> = {}) =>
+  (async (url: URL, init: RequestInit) => {
+    const method = String(url).split("/").pop()!,
+      body = JSON.parse(String(init.body))
+    calls.push({ method, body, auth: "" })
+    if (fail[method]) return new Response(JSON.stringify({ ok: false, error: fail[method] }))
+    const out: Record<string, any> = { "auth.test": { team: "Acme", user_id: "UBOT" }, "conversations.list": { channels }, "conversations.create": { channel: { id: `CNEW-${body.name}` } } }
+    return new Response(JSON.stringify({ ok: true, ...out[method] }))
+  }) as unknown as typeof fetch
 const quiet = () => {}
 
 test("setup: needs an explicit owner id; nothing is guessed from the workspace", async () => {
@@ -172,10 +241,15 @@ test("setup: needs an explicit owner id; nothing is guessed from the workspace",
   assert.ok(!calls.some((c) => c.method === "users.list" || c.method === "conversations.create"))
 })
 
-const clean = () => { const d = open(); d.prepare("DELETE FROM kv WHERE k LIKE 'slack:ch:%' OR k='slack:created'").run(); return d }
+const clean = () => {
+  const d = open()
+  d.prepare("DELETE FROM kv WHERE k LIKE 'slack:ch:%' OR k='slack:created'").run()
+  return d
+}
 
 test("setup: creates private channels, invites the owner, remembers what it created, adopts nothing else", async () => {
-  const calls: Call[] = [], logs: string[] = []
+  const calls: Call[] = [],
+    logs: string[] = []
   const fresh = clean()
   setKv(fresh, "slack:owner", "UP123456")
   assert.equal(await sl.setup(fresh, setupStub(calls, [{ id: "CX", name: "needs-you" }]), (m) => logs.push(m)), "Acme")
@@ -201,7 +275,8 @@ test("setup: a name taken by a channel the bot cannot see falls back to the pref
   setKv(fresh, "slack:owner", "UP123456")
   let n = 0
   const f = (async (url: URL, init: RequestInit) => {
-    const method = String(url).split("/").pop()!, body = JSON.parse(String(init.body))
+    const method = String(url).split("/").pop()!,
+      body = JSON.parse(String(init.body))
     calls.push({ method, body, auth: "" })
     if (method === "conversations.create" && !body.name.startsWith("dobby-") && n++ === 0) return new Response(JSON.stringify({ ok: false, error: "name_taken" }))
     return new Response(JSON.stringify({ ok: true, team: "Acme", channels: [], channel: { id: `C-${body.name}` } }))
@@ -212,7 +287,8 @@ test("setup: a name taken by a channel the bot cannot see falls back to the pref
 
 test("manifest: scopes, Socket Mode, interactivity, private channels and the Messages tab", () => {
   const m = sl.manifest()
-  for (const s of ["chat:write", "chat:write.customize", "channels:read", "groups:read", "groups:write", "groups:history", "reactions:read", "im:history", "app_mentions:read", "users:read"]) assert.match(m, new RegExp(`- ${s}\\n`))
+  for (const s of ["chat:write", "chat:write.customize", "channels:read", "groups:read", "groups:write", "groups:history", "reactions:read", "im:history", "app_mentions:read", "users:read"])
+    assert.match(m, new RegExp(`- ${s}\\n`))
   assert.match(m, /- message.groups\n/)
   assert.match(m, /messages_tab_enabled: true/)
   assert.match(m, /messages_tab_read_only_enabled: false/)
@@ -246,24 +322,33 @@ test("api: a 429 waits Retry-After seconds and retries up to 3 tries", async () 
 test("listen: missing app token logs one line and idles instead of throwing", async () => {
   const prev = readFileSync(process.env.DOBBY_SECRETS!, "utf8")
   writeFileSync(process.env.DOBBY_SECRETS!, prev.replace(/SLACK_APP_TOKEN=.*\n/, ""))
-  const lines: string[] = [], log = console.log
+  const lines: string[] = [],
+    log = console.log
   console.log = (m: string) => void lines.push(m)
   try {
     assert.equal(sl.slackOn(), null) // both tokens are required
     const r = await Promise.race([sl.listen(db, async () => {}).then(() => "returned"), new Promise((res) => setTimeout(() => res("idle"), 100))])
     assert.equal(r, "idle")
-  } finally { console.log = log; writeFileSync(process.env.DOBBY_SECRETS!, prev) }
+  } finally {
+    console.log = log
+    writeFileSync(process.env.DOBBY_SECRETS!, prev)
+  }
   assert.equal(lines.length, 1)
   assert.match(lines[0], /SLACK_APP_TOKEN/)
 })
 
 test("DM: a message to the bot is answered in the DM (ask carries the channel)", async () => {
   const got: any[] = []
-  const feed = sl.makeFeed(db, async (o) => { got.push(o) })
+  const feed = sl.makeFeed(db, async (o) => {
+    got.push(o)
+  })
   feed.message({ text: "hi", channel: "D9", ts: "9", user: "UOWNER" })
   feed.message({ text: "hi", channel: "C-assistant", ts: "10", user: "UOWNER" })
   await tick()
-  assert.deepEqual(got, [{ kind: "ask", text: "hi", dm: "D9" }, { kind: "ask", text: "hi" }])
+  assert.deepEqual(got, [
+    { kind: "ask", text: "hi", dm: "D9" },
+    { kind: "ask", text: "hi" },
+  ])
 })
 
 test("on Slack: the status board, review and deploy cards use slack:msg keys and never call Discord or send its token", async () => {
@@ -272,9 +357,13 @@ test("on Slack: the status board, review and deploy cards use slack:msg keys and
   const { updateBoard } = await import("../src/view.ts")
   const { realSettle } = await import("../src/graphs/review.ts")
   const { chatPrefix } = await import("../src/chat/platform.ts")
-  setConfig({ ...config(), chat: { platform: "slack" } })
-  const urls: string[] = [], real = globalThis.fetch
-  const f = (async (url: URL, init: RequestInit) => { urls.push(`${url} ${JSON.stringify(init.headers)}`); return new Response(JSON.stringify({ ok: true, ts: "5.5", channel: "C1" })) }) as unknown as typeof fetch
+  setConfig({ ...config(), chat: { ...config().chat, platform: "slack" } }) // the owner's chat choices (the status board) on Slack
+  const urls: string[] = [],
+    real = globalThis.fetch
+  const f = (async (url: URL, init: RequestInit) => {
+    urls.push(`${url} ${JSON.stringify(init.headers)}`)
+    return new Response(JSON.stringify({ ok: true, ts: "5.5", channel: "C1" }))
+  }) as unknown as typeof fetch
   globalThis.fetch = f
   try {
     assert.equal(chatPrefix(), "slack")
@@ -287,7 +376,10 @@ test("on Slack: the status board, review and deploy cards use slack:msg keys and
     urls.length = 0
     await realSettle("review:x#1", "done")
     assert.ok(urls.some((u) => u.includes("chat.update")))
-  } finally { globalThis.fetch = real; setConfig() }
+  } finally {
+    globalThis.fetch = real
+    setConfig()
+  }
 })
 
 test("config picks the platform: Discord by default, Slack when chat.platform is slack", async () => {
@@ -298,6 +390,8 @@ test("config picks the platform: Discord by default, Slack when chat.platform is
     const p = await platform()
     assert.deepEqual([p.name, p.prefix], ["slack", "slack"])
     assert.notEqual(chatOn(), null) // slack is set up (token + #needs-you channel), so chat is on
-  } finally { setConfig() }
+  } finally {
+    setConfig()
+  }
   assert.equal((await platform()).name, "discord")
 })

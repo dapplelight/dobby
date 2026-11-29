@@ -12,8 +12,8 @@ import { shellName } from "./shell.ts"
 import { record } from "./stats.ts"
 import type { HELP_KINDS } from "./stats-schema.ts"
 
-export type HelpKind = (typeof HELP_KINDS)[number]
-export const SKILL_DIR = `${fileURLToPath(new URL("..", import.meta.url))}skills/dobby-setup`
+type HelpKind = (typeof HELP_KINDS)[number]
+const SKILL_DIR = `${fileURLToPath(new URL("..", import.meta.url))}skills/dobby-setup`
 export const HELP_LABEL = "Ask Claude"
 export const SONNET_LABEL = "Try a stronger model"
 export const NO_ANSWER = "Claude couldn't suggest anything; edit the commands yourself."
@@ -25,20 +25,30 @@ const FIELDS = ["install", "test", "cause", "fix"] as const
 
 /** The skill's own text (without its frontmatter) and its troubleshooting reference. */
 export function skillText(dir = SKILL_DIR): string {
-  const body = readFileSync(`${dir}/SKILL.md`, "utf8").replace(/^---\n[\s\S]*?\n---\n/, "").trim()
+  const body = readFileSync(`${dir}/SKILL.md`, "utf8")
+    .replace(/^---\n[\s\S]*?\n---\n/, "")
+    .trim()
   const ref = existsSync(`${dir}/reference/troubleshooting.md`) ? readFileSync(`${dir}/reference/troubleshooting.md`, "utf8").trim() : ""
   return ref ? `${body}\n\n${ref}` : body
 }
 
 /** One JSON object out of Claude's reply (it may sit inside a code fence or after a sentence). Only the four string fields are kept. Null when nothing usable is there. */
 export function parseSuggestion(text: string): Suggestion | null {
-  const a = text.indexOf("{"), b = text.lastIndexOf("}")
+  const a = text.indexOf("{"),
+    b = text.lastIndexOf("}")
   if (a < 0 || b <= a) return null
   let j: unknown
-  try { j = JSON.parse(text.slice(a, b + 1)) } catch { return null }
+  try {
+    j = JSON.parse(text.slice(a, b + 1))
+  } catch {
+    return null
+  }
   if (!j || typeof j !== "object" || Array.isArray(j)) return null
   const out: Suggestion = {}
-  for (const k of FIELDS) { const v = (j as Record<string, unknown>)[k]; if (typeof v === "string" && v.trim()) out[k] = v.trim().slice(0, k === "install" || k === "test" ? 600 : 400) }
+  for (const k of FIELDS) {
+    const v = (j as Record<string, unknown>)[k]
+    if (typeof v === "string" && v.trim()) out[k] = v.trim().slice(0, k === "install" || k === "test" ? 600 : 400)
+  }
   return Object.keys(out).length ? out : null
 }
 
@@ -79,13 +89,14 @@ export type HelpResult = { ok: boolean; message: string; model: "haiku" | "sonne
 
 const tail = (s: string, n = 50) => s.trim().split("\n").slice(-n).join("\n")
 /** What Claude is told about the problem. Output is redacted first; nothing else from a request reaches it. */
-export function helpPrompt(i: HelpInput, env: { os: string; shell: string } = { os: osPlatform(), shell: shellName() }): string {
+function helpPrompt(i: HelpInput, env: { os: string; shell: string } = { os: osPlatform(), shell: shellName() }): string {
   const where = `Operating system: ${env.os}. Shell: ${env.shell}.`
-  const problem = i.kind === "check"
-    ? `A machine check failed in Dobby setup.\nCheck: ${i.name}\nResult: ${redact(i.detail).slice(0, 400)}\n${where}\nAnswer with cause and fix only. The fix is a plain sentence that may hold one command.`
-    : i.kind === "no-commands"
-      ? `Dobby setup found no install or test command for the repo "${i.name}" (your working folder). Read its README, package manifest, Makefile and CI config, then give the install and test commands.\n${where}`
-      : `The repo "${i.name}" (your working folder) failed to verify in Dobby setup.\nCommand: ${redact(i.command)}\nLast 50 lines of its output, secrets removed:\n${redact(tail(i.output))}\n${where}\nGive the cause, a fix, and corrected install and test commands if they are the problem.`
+  const problem =
+    i.kind === "check"
+      ? `A machine check failed in Dobby setup.\nCheck: ${i.name}\nResult: ${redact(i.detail).slice(0, 400)}\n${where}\nAnswer with cause and fix only. The fix is a plain sentence that may hold one command.`
+      : i.kind === "no-commands"
+        ? `Dobby setup found no install or test command for the repo "${i.name}" (your working folder). Read its README, package manifest, Makefile and CI config, then give the install and test commands.\n${where}`
+        : `The repo "${i.name}" (your working folder) failed to verify in Dobby setup.\nCommand: ${redact(i.command)}\nLast 50 lines of its output, secrets removed:\n${redact(tail(i.output))}\n${where}\nGive the cause, a fix, and corrected install and test commands if they are the problem.`
   return `${skillText()}\n\n---\nYou are being called from Dobby's setup, not from a terminal. You cannot run commands here. Reply with one JSON object only: {"install"?: string, "test"?: string, "cause"?: string, "fix"?: string}. Commands run in the repo's folder, one line each.\n\n${problem}`
 }
 
@@ -94,14 +105,27 @@ export async function askHelp(db: DB, i: HelpInput, o: { claude?: ClaudeFn; mode
   const call: ClaudeFn = o.claude ?? (async (x) => (await import("./lib.ts")).claude(db, x))
   const repo = i.kind === "check" ? null : i.repoDir
   const prompt = helpPrompt(i, o.env)
-  const args = repo ? ["--setting-sources", "project", "--allowedTools", "Read,Glob,Grep", "--disallowedTools", "Edit,Write,Bash,WebFetch,WebSearch"] : ["--setting-sources", "project", "--disallowedTools", "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch"]
-  const run = (model: "haiku" | "sonnet") => call({ project: "dobby", kind: "setup-help", model, prompt, cwd: repo ?? tmpdir(), args, stallMs: 180_000 }).catch((e: Error) => ({ ok: false, text: "", reason: e.message }))
+  const args = repo
+    ? ["--setting-sources", "project", "--allowedTools", "Read,Glob,Grep", "--disallowedTools", "Edit,Write,Bash,WebFetch,WebSearch"]
+    : ["--setting-sources", "project", "--disallowedTools", "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch"]
+  const run = (model: "haiku" | "sonnet") =>
+    call({ project: "dobby", kind: "setup-help", model, prompt, cwd: repo ?? tmpdir(), args, stallMs: 180_000 }).catch((e: Error) => ({ ok: false, text: "", reason: e.message }))
   const model = o.model ?? "haiku"
   const r = await run(model)
   const s = r.ok ? parseSuggestion(r.text) : null
   const refused: HelpResult["refused"] = []
-  if (s && repo) for (const f of ["install", "test"] as const) { const why = s[f] ? unsafeReason(s[f]!, repo) : null; if (why) { refused.push({ field: f, reason: why }); delete s[f] } }
-  if (s && !repo) { delete s.install; delete s.test }
+  if (s && repo)
+    for (const f of ["install", "test"] as const) {
+      const why = s[f] ? unsafeReason(s[f]!, repo) : null
+      if (why) {
+        refused.push({ field: f, reason: why })
+        delete s[f]
+      }
+    }
+  if (s && !repo) {
+    delete s.install
+    delete s.test
+  }
   const ok = !!s && Object.keys(s).length > 0
   record(db, "setup_help", { kind: i.kind, ok })
   return { ok, message: ok ? "" : NO_ANSWER, model, ...(ok ? { suggestion: s! } : {}), refused }
@@ -116,14 +140,15 @@ export function helpAvailable(rows: Check[] | null): { ok: boolean; reason: stri
 
 /** `dobby add skill`: asks first (`yes` skips the question); nothing outside ~/.claude/skills/dobby-setup is touched. */
 export async function addSkill(o: { yes?: boolean; home?: string; confirm?: (message: string) => Promise<boolean> } = {}): Promise<string> {
-  const home = o.home ?? homedir(), dest = `${home}/.claude/skills/dobby-setup`
+  const home = o.home ?? homedir(),
+    dest = `${home}/.claude/skills/dobby-setup`
   const message = `Copy the dobby-setup skill to ${dest.replace(home, "~")}? A folder there with that name is replaced.`
   if (!o.yes && !(await (o.confirm ?? (async () => false))(message))) return "Not copied. Run dobby add skill --yes to copy it without asking."
   return `Copied to ${installSkill(home).replace(home, "~")}. In Claude Code, ask it to fix your Dobby setup; it may run commands, but only after showing them and getting a yes.`
 }
 
 /** the copy itself: copies the shipped skill into ~/.claude/skills/dobby-setup. Only that folder is replaced. */
-export function installSkill(home = homedir(), src = SKILL_DIR): string {
+function installSkill(home = homedir(), src = SKILL_DIR): string {
   const dest = `${home}/.claude/skills/dobby-setup`
   rmSync(dest, { recursive: true, force: true }) // Dobby's own folder; a link here is removed, not followed
   mkdirSync(dirname(dest), { recursive: true })

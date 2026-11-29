@@ -15,10 +15,15 @@ const { kvCatalog, loadPool, savePool, providersCmd, runner } = await import("..
 const { newPool, reportFailure } = await import("../src/providers/pool.ts")
 type DB = import("../src/db.ts").DB
 
-const kvDb = () => { const db = new Database(":memory:"); db.exec("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)"); return db as unknown as DB }
+const kvDb = () => {
+  const db = new Database(":memory:")
+  db.exec("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
+  return db as unknown as DB
+}
 
 test("config: providers absent stays absent (migrate output unchanged); present gets defaults; a typo inside warns, file still used", () => {
-  const none = `${dir}/none.json`, priv = `${dir}/p.json`
+  const none = `${dir}/none.json`,
+    priv = `${dir}/p.json`
   assert.equal(loadConfig({ repo: none, private: null }).config.providers, undefined)
   assert.ok(!("providers" in current({ drafts: `${dir}/nodrafts`, secrets: none, db: none, launchAgents: none, now: new Date(0) })))
   writeFileSync(priv, JSON.stringify({ providers: { main: "gpt-5", typo: 1 } }))
@@ -58,13 +63,14 @@ test("kv: pool and catalog round-trip; missing or corrupt rows read as absent", 
 })
 
 test("runner: which, status exit codes, timeouts, probe (argv arrays, no shell)", async () => {
-  const r = runner({ which: 5000, status: 300, probe: 1000 })
+  const r = runner({ which: 5000, status: 5000, probe: 1000 }) // roomy: node startup is slow when the whole suite runs at once
+  const quick = runner({ which: 5000, status: 300, probe: 1000 })
   assert.match((await r.which("node")) ?? "", /node/)
   assert.equal(await r.which("no-such-bin-foreman-xyz"), null)
   assert.equal(await r.runStatus(process.execPath, ["-e", "process.exit(0)"]), 0)
   assert.equal(await r.runStatus(process.execPath, ["-e", "process.exit(3)"]), 3)
   const t0 = Date.now()
-  assert.equal(await r.runStatus(process.execPath, ["-e", "setTimeout(() => {}, 10000)"]), "unknown", "timeout says nothing about sign-in")
+  assert.equal(await quick.runStatus(process.execPath, ["-e", "setTimeout(() => {}, 10000)"]), "unknown", "timeout says nothing about sign-in")
   assert.ok(Date.now() - t0 < 8000, "timed out, not waited")
   assert.equal(await r.runStatus("no-such-bin-foreman-xyz", []), "unknown", "ENOENT")
   assert.equal(await r.runStatus(process.execPath, ["-e", "process.kill(process.pid, 'SIGKILL')"]), "unknown", "crash")
@@ -111,7 +117,13 @@ test("providers detect/models/explain: names only, catalog cached in kv, plan on
   assert.match(bad, /owner overrides ignored/)
   assert.match(bad, /^builder: claude-code/m)
   let detected = false
-  const spy = { ...stubRun, which: async (b: string) => { detected = true; return stubRun.which(b) } }
+  const spy = {
+    ...stubRun,
+    which: async (b: string) => {
+      detected = true
+      return stubRun.which(b)
+    },
+  }
   assert.match(await providersCmd(db, ["nope"], { ...deps, run: spy }), /^usage:/)
   assert.equal(detected, false, "usage printed before running detection")
 })

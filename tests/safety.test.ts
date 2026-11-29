@@ -21,29 +21,61 @@ const base = defaults().safety
 const cfg = (o: Partial<typeof base>) => ({ ...base, ...o })
 
 test("SQL: schema adds are schema, anything that rewrites, moves or deletes data is data", () => {
-  for (const sql of ["CREATE TABLE post_stats (id int primary key, n int);", "CREATE INDEX ix ON t(a);", "ALTER TABLE users ADD COLUMN cap int;", "-- update later\nCREATE TABLE t (note text default 'delete me');", "/* DROP TABLE x */ CREATE UNIQUE INDEX u ON t(b);"])
+  for (const sql of [
+    "CREATE TABLE post_stats (id int primary key, n int);",
+    "CREATE INDEX ix ON t(a);",
+    "ALTER TABLE users ADD COLUMN cap int;",
+    "-- update later\nCREATE TABLE t (note text default 'delete me');",
+    "/* DROP TABLE x */ CREATE UNIQUE INDEX u ON t(b);",
+  ])
     assert.equal(S.sqlChangesData(sql), false, sql)
-  for (const sql of ["UPDATE users SET plan='free';", "DELETE FROM sessions;", "DROP TABLE legacy;", "INSERT INTO t SELECT * FROM old;", "ALTER TABLE t DROP COLUMN old;", "ALTER TABLE t RENAME TO t2;", "CREATE TABLE t2 AS SELECT * FROM t;", "TRUNCATE audit;"])
+  for (const sql of [
+    "UPDATE users SET plan='free';",
+    "DELETE FROM sessions;",
+    "DROP TABLE legacy;",
+    "INSERT INTO t SELECT * FROM old;",
+    "ALTER TABLE t DROP COLUMN old;",
+    "ALTER TABLE t RENAME TO t2;",
+    "CREATE TABLE t2 AS SELECT * FROM t;",
+    "TRUNCATE audit;",
+  ])
     assert.equal(S.sqlChangesData(sql), true, sql)
 })
 
 test("classify: migrations come from the changed files and their SQL, never from the title", async () => {
   const o = { safety: cfg({ classifier: "none" }) }
-  const schema = await S.classify({ text: "Add post stats", files: ["studio/migrations/0022_post_stats.sql"], sql: [{ path: "studio/migrations/0022_post_stats.sql", sql: "CREATE TABLE post_stats (id int);" }] }, o)
+  const schema = await S.classify(
+    { text: "Add post stats", files: ["studio/migrations/0022_post_stats.sql"], sql: [{ path: "studio/migrations/0022_post_stats.sql", sql: "CREATE TABLE post_stats (id int);" }] },
+    o,
+  )
   assert.deepEqual(schema.categories, ["migrations.schema"])
   const data = await S.classify({ text: "Add post stats", files: ["db/migrations/0023.sql"], sql: [{ path: "db/migrations/0023.sql", sql: "UPDATE posts SET n=0;" }] }, o)
   assert.deepEqual(data.categories, ["migrations.data"])
   const unread = await S.classify({ text: "x", files: ["db/migrations/0024.sql"] }, o)
   assert.deepEqual(unread.categories, ["migrations.data"], "SQL we could not read is treated as data")
   assert.deepEqual((await S.classify({ text: "Run the db migration and migrate everything", files: ["src/a.ts"] }, o)).categories, [], "no migration file, no migration category")
-  assert.deepEqual(S.sqlFromDiff("diff --git a/m/1.sql b/m/1.sql\n--- a/m/1.sql\n+++ b/m/1.sql\n+CREATE TABLE a (x int);\n diff --git a/src/a.ts b/src/a.ts\n").map((x) => x.path), ["m/1.sql"])
+  assert.deepEqual(
+    S.sqlFromDiff("diff --git a/m/1.sql b/m/1.sql\n--- a/m/1.sql\n+++ b/m/1.sql\n+CREATE TABLE a (x int);\n diff --git a/src/a.ts b/src/a.ts\n").map((x) => x.path),
+    ["m/1.sql"],
+  )
+})
+
+test("classify: an undefined path in the changed files does not crash (#1489)", async () => {
+  const r = await S.classify({ text: "Add a button", files: ["src/a.ts", undefined as unknown as string] }, { safety: cfg({ classifier: "none" }) })
+  assert.deepEqual(r.categories, [])
 })
 
 test("presets and overrides: strict, balanced, autonomous, rules on top, a repo file can only tighten", () => {
   assert.equal(S.resolve(cfg({ preset: "strict" })).deploys, "owner")
   const b = S.resolve(base)
-  assert.deepEqual([b["migrations.schema"], b.deploys, b.config, b.payments, b.auth, b.secrets, b["migrations.data"], b["client-sites"], b.releases], ["auto", "auto", "auto", "review", "review", "review", "owner", "owner", "owner"])
-  assert.equal(Object.values(S.resolve(cfg({ preset: "autonomous" }))).some((a) => a === "owner" || a === "never"), false)
+  assert.deepEqual(
+    [b["migrations.schema"], b.deploys, b.config, b.payments, b.auth, b.secrets, b["migrations.data"], b["client-sites"], b.releases],
+    ["auto", "auto", "auto", "review", "review", "review", "owner", "owner", "owner"],
+  )
+  assert.equal(
+    Object.values(S.resolve(cfg({ preset: "autonomous" }))).some((a) => a === "owner" || a === "never"),
+    false,
+  )
   assert.equal(S.resolve(cfg({ rules: { payments: "never", deploys: "owner" } })).payments, "never")
   assert.equal(S.resolve(cfg({ rules: { payments: "never" } })).auth, "review", "rules override only their own category")
   // repo layer tightens only: it cannot loosen payments to auto or switch the preset down
@@ -75,7 +107,9 @@ test("a docs title with 'payments' is not payments work; payments code is", asyn
 })
 
 const jevDown = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch
-const jevSays = (v: "yes" | "no") => (async (_u: string, init: RequestInit) => new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(JSON.parse(String(init.body)).questions).map((k) => [k, { choice: v, confidence: 0.99 }])) }))) as unknown as typeof fetch
+const jevSays = (v: "yes" | "no") =>
+  (async (_u: string, init: RequestInit) =>
+    new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(JSON.parse(String(init.body)).questions).map((k) => [k, { choice: v, confidence: 0.99 }])) }))) as unknown as typeof fetch
 
 test("classifier: Jev (when configured and keyed) decides; an error falls back to the model, then to the words; unsure follows the setting", async () => {
   process.env.JEV_API_KEY = "test"
@@ -88,7 +122,9 @@ test("classifier: Jev (when configured and keyed) decides; an error falls back t
   assert.equal((await S.classify(input, { safety: jev, fetcher: jevDown, ask: model("no") })).categories.length, 0, "fell back to the model")
   assert.deepEqual((await S.classify(input, { safety: jev, fetcher: jevDown, ask: model("yes") })).categories, ["releases"])
   // Jev and the model both fail: the words stand (careful path)
-  const boom = async () => { throw new Error("offline") }
+  const boom = async () => {
+    throw new Error("offline")
+  }
   assert.deepEqual((await S.classify(input, { safety: jev, fetcher: jevDown, ask: boom })).categories, ["releases"])
   // the model is unsure: category kept, marked unsure, action by the setting
   const u = await S.classify(input, { safety: cfg({ classifier: "model" }), ask: model("unsure") })
@@ -119,7 +155,12 @@ test("the explain output names categories, rule, action and why", async () => {
 
 test("explain says when Claude gave no answer and the categories rest on words alone (#354)", async () => {
   const input = { text: "Cut a release and publish to npm" }
-  const failing = await S.check(input, { safety: cfg({ classifier: "model" }), ask: async () => { throw new Error("not signed in") } })
+  const failing = await S.check(input, {
+    safety: cfg({ classifier: "model" }),
+    ask: async () => {
+      throw new Error("not signed in")
+    },
+  })
   assert.match(S.explainOutcome(failing, cfg({ classifier: "model" })), /note: the classifier gave no answer for releases .*word matching alone/)
   const answered = await S.check(input, { safety: cfg({ classifier: "model" }), ask: async () => JSON.stringify({ releases: "yes" }) })
   assert.doesNotMatch(S.explainOutcome(answered, cfg({ classifier: "model" })), /no answer/)
@@ -129,9 +170,25 @@ test("explain says when Claude gave no answer and the categories rest on words a
 const project = (name: string) => ({ name, repo: `${dir}/projects/tally`, base: "main", install: "true", verify: "true", priority: 5, jev: false, paused: false, rules: "" })
 function deps(files: string[], sql: string) {
   const pings: string[] = []
-  const diff = `diff --git a/${files[0]} b/${files[0]}\n--- /dev/null\n+++ b/${files[0]}\n${sql.split("\n").map((l) => `+${l}`).join("\n")}\n`
+  const diff = `diff --git a/${files[0]} b/${files[0]}\n--- /dev/null\n+++ b/${files[0]}\n${sql
+    .split("\n")
+    .map((l) => `+${l}`)
+    .join("\n")}\n`
   const run = (cmd: string, args: string[]) => {
-    if (args[0] === "pr" && args[1] === "view") return { ok: true, out: JSON.stringify({ title: "Add post stats", headRefName: "foreman/5", headRefOid: "abc", baseRefName: "main", state: "OPEN", isCrossRepository: false, mergeable: "MERGEABLE", files: files.map((path) => ({ path })) }) }
+    if (args[0] === "pr" && args[1] === "view")
+      return {
+        ok: true,
+        out: JSON.stringify({
+          title: "Add post stats",
+          headRefName: "foreman/5",
+          headRefOid: "abc",
+          baseRefName: "main",
+          state: "OPEN",
+          isCrossRepository: false,
+          mergeable: "MERGEABLE",
+          files: files.map((path) => ({ path })),
+        }),
+      }
     if (args[0] === "pr" && args[1] === "diff") return { ok: true, out: args.includes("--name-only") ? files.join("\n") : diff }
     if (args[0] === "remote") return { ok: true, out: "https://github.com/ownerdev/tally.git\n" }
     return { ok: true, out: "" }
@@ -165,7 +222,7 @@ test("an owner outcome (data migration): no fix ticket, the ticket leaves 'fixin
   assert.equal(t.status, "failed")
   assert.match(t.note ?? "", /^needs you: Needs your decision: migrations\.data/)
   assert.equal(pings.length, 1)
-  assert.match(pings[0], /Needs you ·[\s\S]*migrations\.data[\s\S]*Decide:/)
+  assert.match(pings[0], /Needs you ·[\s\S]*migrations\.data[\s\S]*decide:/)
   assert.equal((db.prepare("SELECT COUNT(*) n FROM tickets WHERE title LIKE 'Fix review findings%'").get() as { n: number }).n, 0)
   await rv.fixReview(db, "ownerdev/tally", 7, d, { tally: project("tally") }) // a second tap or scan: no second card
   assert.equal(pings.length, 1)
@@ -226,16 +283,50 @@ test("round 4: only real client folders are firm; couple/rsvp product files go t
 })
 
 test("SQL: the wider data rules (drop any object, column type changes, REPLACE, table rebuilds, CTAS)", () => {
-  for (const sql of ["DROP SCHEMA app CASCADE;", "DROP VIEW v;", "DROP MATERIALIZED VIEW mv;", "DROP SEQUENCE s;", "DROP INDEX IF EXISTS ix;", "ALTER TABLE t ALTER COLUMN c TYPE int USING c::int;", "ALTER TABLE t ALTER COLUMN c SET DATA TYPE bigint;", "ALTER TABLE t MODIFY COLUMN c int;", "REPLACE INTO t VALUES (1);", "MERGE INTO t USING s ON t.id=s.id WHEN MATCHED THEN UPDATE SET a=1;", "CREATE TABLE t2 AS SELECT * FROM t;", "CREATE TEMP TABLE t2 AS WITH x AS (SELECT 1) SELECT * FROM x;",
-    "CREATE TABLE t_new (id int, a int);\nINSERT INTO t_new SELECT id, a FROM t;\nDROP TABLE t;\nALTER TABLE t_new RENAME TO t;"])
+  for (const sql of [
+    "DROP SCHEMA app CASCADE;",
+    "DROP VIEW v;",
+    "DROP MATERIALIZED VIEW mv;",
+    "DROP SEQUENCE s;",
+    "DROP INDEX IF EXISTS ix;",
+    "ALTER TABLE t ALTER COLUMN c TYPE int USING c::int;",
+    "ALTER TABLE t ALTER COLUMN c SET DATA TYPE bigint;",
+    "ALTER TABLE t MODIFY COLUMN c int;",
+    "REPLACE INTO t VALUES (1);",
+    "MERGE INTO t USING s ON t.id=s.id WHEN MATCHED THEN UPDATE SET a=1;",
+    "CREATE TABLE t2 AS SELECT * FROM t;",
+    "CREATE TEMP TABLE t2 AS WITH x AS (SELECT 1) SELECT * FROM x;",
+    "CREATE TABLE t_new (id int, a int);\nINSERT INTO t_new SELECT id, a FROM t;\nDROP TABLE t;\nALTER TABLE t_new RENAME TO t;",
+  ])
     assert.equal(S.sqlChangesData(sql), true, sql)
   assert.equal(S.sqlChangesData("CREATE TABLE c (id int, ts timestamp ON UPDATE CURRENT_TIMESTAMP);"), false)
 })
 
 test("migration files that are not .sql: ORM destructive operations are data, an unclassifiable file is data, a plain schema add is schema", () => {
-  const data = ["knex.schema.dropTable('users')", "queryInterface.removeColumn('users', 'a')", "op.drop_column('t', 'a')", "op.execute('UPDATE users SET plan = NULL')", "knex.raw('DELETE FROM sessions')", "migrations.RemoveField(model_name='x', name='y')", "migrations.RunPython(fill)", "remove_column :users, :a", "execute 'DELETE FROM t'", "await prisma.user.deleteMany()", "await db.delete(users)", "await db.update(users).set({ a: 1 })", "table.renameColumn('a', 'b')", "queryInterface.bulkDelete('t')", "// nothing recognisable here\nconst x = 1"]
+  const data = [
+    "knex.schema.dropTable('users')",
+    "queryInterface.removeColumn('users', 'a')",
+    "op.drop_column('t', 'a')",
+    "op.execute('UPDATE users SET plan = NULL')",
+    "knex.raw('DELETE FROM sessions')",
+    "migrations.RemoveField(model_name='x', name='y')",
+    "migrations.RunPython(fill)",
+    "remove_column :users, :a",
+    "execute 'DELETE FROM t'",
+    "await prisma.user.deleteMany()",
+    "await db.delete(users)",
+    "await db.update(users).set({ a: 1 })",
+    "table.renameColumn('a', 'b')",
+    "queryInterface.bulkDelete('t')",
+    "// nothing recognisable here\nconst x = 1",
+  ]
   for (const t of data) assert.equal(S.migrationChangesData("db/migrations/0001.ts", t), true, t)
-  const schema = ["knex.schema.createTable('t', (t) => { t.increments('id'); t.integer('u').references('users.id').onDelete('CASCADE') })", "op.create_table('t', sa.Column('id', sa.Integer))", "migrations.CreateModel(name='T', fields=[('id', models.AutoField())])", "export const t = pgTable('t', { id: serial('id') })"]
+  const schema = [
+    "knex.schema.createTable('t', (t) => { t.increments('id'); t.integer('u').references('users.id').onDelete('CASCADE') })",
+    "op.create_table('t', sa.Column('id', sa.Integer))",
+    "migrations.CreateModel(name='T', fields=[('id', models.AutoField())])",
+    "export const t = pgTable('t', { id: serial('id') })",
+  ]
   for (const t of schema) assert.equal(S.migrationChangesData("db/migrations/0002.py", t), false, t)
 })
 
@@ -248,14 +339,18 @@ test("classify: a .ts migration with a destructive ORM call is migrations.data, 
 
 test("owner push lease: only when origin's head is an ancestor of the local branch", async () => {
   const { ownerLease } = await import("../src/graphs/ticket.ts")
-  const mk = (anc: boolean, ls = "abc123\trefs/heads/foreman/5\n") => async (cmd: string) => (cmd.includes("ls-remote") ? { ok: true, out: ls } : { ok: anc, out: "" })
+  const mk =
+    (anc: boolean, ls = "abc123\trefs/heads/foreman/5\n") =>
+    async (cmd: string) =>
+      cmd.includes("ls-remote") ? { ok: true, out: ls } : { ok: anc, out: "" }
   assert.equal(await ownerLease(mk(true), "/r", "foreman/5"), "abc123")
   assert.equal(await ownerLease(mk(false), "/r", "foreman/5"), "", "diverged: a plain push, never a force")
   assert.equal(await ownerLease(mk(true, ""), "/r", "foreman/5"), "", "no remote branch")
 })
 
 test("sqlFromDiff reads a renamed migration under its new path", () => {
-  const d = "diff --git a/db/migrations/1.sql b/db/migrations/2_renamed.sql\nsimilarity index 80%\nrename from db/migrations/1.sql\nrename to db/migrations/2_renamed.sql\n--- a/db/migrations/1.sql\n+++ b/db/migrations/2_renamed.sql\n@@ -1 +1 @@\n+UPDATE t SET a=1;\n"
+  const d =
+    "diff --git a/db/migrations/1.sql b/db/migrations/2_renamed.sql\nsimilarity index 80%\nrename from db/migrations/1.sql\nrename to db/migrations/2_renamed.sql\n--- a/db/migrations/1.sql\n+++ b/db/migrations/2_renamed.sql\n@@ -1 +1 @@\n+UPDATE t SET a=1;\n"
   assert.deepEqual(S.sqlFromDiff(d), [{ path: "db/migrations/2_renamed.sql", sql: "UPDATE t SET a=1;" }])
 })
 
@@ -270,8 +365,15 @@ test("ticket gate: a policy.json ask rule of its own holds the ticket like a bui
 
 test("size step: an owner outcome that rests on no classifier answer is asked again; still none = owner, said plainly", async () => {
   const { checkTwice } = await import("../src/safety.ts")
-  const r = (action: "owner" | "auto", noAnswer: string[]) => ({ action, why: "auth: matched by words (no classifier answer)", result: { categories: [], why: {}, unsure: [], denied: undefined, noAnswer } as any })
-  const seq = (...xs: ReturnType<typeof r>[]) => { let i = 0; return async () => xs[i++] }
+  const r = (action: "owner" | "auto", noAnswer: string[]) => ({
+    action,
+    why: "auth: matched by words (no classifier answer)",
+    result: { categories: [], why: {}, unsure: [], denied: undefined, noAnswer } as any,
+  })
+  const seq = (...xs: ReturnType<typeof r>[]) => {
+    let i = 0
+    return async () => xs[i++]
+  }
   assert.equal((await checkTwice(seq(r("owner", ["auth"]), r("auto", [])))).action, "auto") // answered the second time
   const twice = await checkTwice(seq(r("owner", ["auth"]), r("owner", ["auth"])))
   assert.equal(twice.action, "owner")
@@ -283,7 +385,13 @@ test("size step: an owner outcome that rests on no classifier answer is asked ag
 
 test("every-merge floor: strict makes every merge the owner's, balanced leaves it, everyMerge overrides, owner PRs too", async () => {
   const { mergeAction, everyMergeFloor } = await import("../src/safety.ts")
-  const s = (preset: "strict" | "balanced" | "autonomous", everyMerge?: "auto" | "review" | "owner") => ({ preset, rules: {}, classifier: "none" as const, unsure: "ask" as const, ...(everyMerge ? { everyMerge } : {}) })
+  const s = (preset: "strict" | "balanced" | "autonomous", everyMerge?: "auto" | "review" | "owner") => ({
+    preset,
+    rules: {},
+    classifier: "none" as const,
+    unsure: "ask" as const,
+    ...(everyMerge ? { everyMerge } : {}),
+  })
   const plain = { action: "auto" as const, why: "nothing sensitive" }
   assert.deepEqual(mergeAction(plain, s("balanced")), plain)
   assert.equal(mergeAction(plain, s("strict")).action, "owner")
@@ -304,4 +412,18 @@ test("#359: a migration or CI-config ticket is not 'nothing sensitive' under str
   assert.equal(S.ticketGate("Add a migration for the posts table", {}, strict), "ask")
   // with files known, only a real migration file counts
   assert.deepEqual((await S.check({ text: "Add a migration for the posts table", files: ["src/a.ts"] }, { safety: strict })).result.categories, [])
+})
+
+test("clientWords: every client word is excused inside templates/ and demos/, and none count when the list is empty", () => {
+  const prev = loadConfig().config
+  try {
+    setConfig({ ...prev, clientWords: ["couple"] })
+    assert.equal(S.clientPath("demo/couple-card.tsx"), false)
+    assert.equal(S.clientPath("src/couple-card.tsx"), true)
+    setConfig({ ...prev, clientWords: [] })
+    assert.equal(S.clientPath("src/couple-card.tsx"), false)
+    assert.equal(S.clientPath("clients/x/a.tsx"), true)
+  } finally {
+    setConfig(prev)
+  }
 })

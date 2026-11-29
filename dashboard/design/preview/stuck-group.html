@@ -1,0 +1,41 @@
+<!-- @dsCard group="Components" -->
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dobby · Stuck group</title>
+    <link rel="stylesheet" href="dobby.css" />
+  </head>
+  <body>
+    <h1 class="card-title">Stuck group</h1>
+    <p class="card-sub">Stuck tickets grouped by why, with the next step in plain words. The group opens to the tickets and their actions.</p>
+    <div style="max-width: 52rem">
+      <h2 class="t-section">Stuck <span class="tnum" style="font-weight: 400; color: var(--text-muted)">8</span></h2>
+      <ul class="rows" style="list-style: none; padding: 0; margin: 12px 0 0">
+        <li class="row">
+          <span
+            ><span class="t-row" style="display: block"
+              ><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px; transform: rotate(0deg)" aria-hidden="true">
+                <path d="m9 6 6 6-6 6" /></svg
+              >Git or GitHub problem</span
+            ><span class="t-meta">Queue it again; if it fails twice, check the branch on GitHub.</span></span
+          ><span class="t-meta tnum">6 tickets</span>
+        </li>
+        <li class="row">
+          <span
+            ><span class="t-row" style="display: block"
+              ><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px; transform: rotate(90deg)" aria-hidden="true">
+                <path d="m9 6 6 6-6 6" /></svg
+              >Checks keep failing</span
+            ><span class="t-meta">Read the failure, then queue it again or split it.</span></span
+          ><span class="t-meta tnum">1 ticket</span>
+        </li>
+        <li style="padding: 12px 0 12px 24px" class="line">
+          <span class="t-meta" style="color: var(--text-primary); flex: 1">Importer drops the last row of a statement</span><button class="btn btn-sm">Retry</button
+          ><button class="btn btn-sm btn-ghost">Decline</button>
+        </li>
+      </ul>
+    </div>
+  </body>
+</html>

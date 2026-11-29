@@ -1,6 +1,6 @@
 {
   "name": "dobby",
   "version": "0.1.0",
-  "description": "Drive Dobby from Claude Code. Before you install it, /dobby:try reads Dobby's docs and your repo and tells you whether it fits.",
+  "description": "Help setting up Dobby from Claude Code, before Dobby itself is installed: the dobby-setup skill finds what blocks setup and proposes the smallest fix.",
   "license": "MIT"
 }

@@ -33,12 +33,21 @@ test("detect: harnesses via which, key NAMES only, local probes", async () => {
     async (u) => (probed.push(u), u.includes("11434")),
     async (bin) => (bin === "claude" ? 0 : 1),
   )
-  assert.deepEqual(d.harnesses, [{ id: "claude-code", path: "/usr/bin/claude", loggedIn: true }, { id: "gemini-cli", path: "/usr/bin/gemini", loggedIn: true }])
+  assert.deepEqual(d.harnesses, [
+    { id: "claude-code", path: "/usr/bin/claude", loggedIn: true },
+    { id: "gemini-cli", path: "/usr/bin/gemini", loggedIn: true },
+  ])
   assert.deepEqual(d.apiKeys.map((k) => k.provider).sort(), ["gemini", "openai"])
   assert.ok(!JSON.stringify(d).includes(KEY), "never returns key values")
   assert.deepEqual(d.local, [{ provider: "ollama", baseUrl: "http://localhost:11434/v1" }])
   assert.equal(probed.length, 2)
-  const noRun = await detect({}, async () => "/x", async () => { throw new Error("down") })
+  const noRun = await detect(
+    {},
+    async () => "/x",
+    async () => {
+      throw new Error("down")
+    },
+  )
   assert.equal(noRun.harnesses.find((h) => h.id === "codex-cli")?.loggedIn, "unknown")
   assert.deepEqual(noRun.local, [])
 })
@@ -93,7 +102,12 @@ test("catalog: anthropic and gemini variants, placeholders and no-models quirk s
   assert.equal(a.calls[0].headers["x-api-key"], KEY)
   assert.equal(a.calls[0].headers["anthropic-version"], "2023-06-01")
   assert.equal(a.calls[0].headers.authorization, undefined)
-  const g = fakeFetch({ models: [{ name: "models/gemini-z", supportedGenerationMethods: ["generateContent"] }, { name: "models/embedding-001", supportedGenerationMethods: ["embedContent"] }] })
+  const g = fakeFetch({
+    models: [
+      { name: "models/gemini-z", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/embedding-001", supportedGenerationMethods: ["embedContent"] },
+    ],
+  })
   const gr = await fetchModels(P("gemini"), KEY, g.f)
   assert.equal(g.calls[0].headers["x-goog-api-key"], KEY)
   assert.equal(gr.models[0], "gemini-z")
@@ -138,7 +152,11 @@ test("errors: classify maps reasons to actions", () => {
 test("pool: strategies, cooldowns, sole credential, per-model cooldown", () => {
   let s = newPool("openai", ["K1", "K2", "K3"], "round_robin")
   const seq: (string | null)[] = []
-  for (let i = 0; i < 4; i++) { const r = pick(s, 0); seq.push(r.ref); s = r.state }
+  for (let i = 0; i < 4; i++) {
+    const r = pick(s, 0)
+    seq.push(r.ref)
+    s = r.state
+  }
   assert.deepEqual(seq, ["K1", "K2", "K3", "K1"])
   let f = newPool("openai", ["K1", "K2"])
   f = reportFailure(f, "K1", "auth", 0)
@@ -169,8 +187,14 @@ const ROLES: Record<string, RoleSpec> = {
   finance: { kind: "text", private: true },
 }
 const DETECTED: Detected = {
-  harnesses: [{ id: "claude-code", path: "/c", loggedIn: true }, { id: "gemini-cli", path: "/g", loggedIn: "unknown" }],
-  apiKeys: [{ provider: "openai", envVar: "OPENAI_API_KEY" }, { provider: "deepseek", envVar: "DEEPSEEK_API_KEY" }],
+  harnesses: [
+    { id: "claude-code", path: "/c", loggedIn: true },
+    { id: "gemini-cli", path: "/g", loggedIn: "unknown" },
+  ],
+  apiKeys: [
+    { provider: "openai", envVar: "OPENAI_API_KEY" },
+    { provider: "deepseek", envVar: "DEEPSEEK_API_KEY" },
+  ],
   local: [],
 }
 
@@ -190,10 +214,15 @@ test("router: planRouting picks strongest for review, cheapest for text, sandbox
 })
 
 test("router: validateTable rejects raw URLs, unknown names and hard-limit violations", () => {
-  const errs = validateTable({
-    main: "https://evil.example/v1",
-    roles: { build: { primary: "gpt-5", fallback: ["nope"] }, review: { primary: "deepseek", fallback: [] }, finance: { primary: "gpt-5", fallback: [] }, ghost: { primary: "gpt-5", fallback: [] } },
-  }, DEFAULT_ROSTER, DEFAULT_POLICY, ROLES)
+  const errs = validateTable(
+    {
+      main: "https://evil.example/v1",
+      roles: { build: { primary: "gpt-5", fallback: ["nope"] }, review: { primary: "deepseek", fallback: [] }, finance: { primary: "gpt-5", fallback: [] }, ghost: { primary: "gpt-5", fallback: [] } },
+    },
+    DEFAULT_ROSTER,
+    DEFAULT_POLICY,
+    ROLES,
+  )
   assert.ok(errs.some((e) => e.startsWith("main:") && e.includes("not a profile name")))
   assert.ok(errs.some((e) => e.includes("builders need a harness")))
   assert.ok(errs.some((e) => e.includes('unknown profile "nope"')))
@@ -228,7 +257,9 @@ test("router: main-thread proposal is validated, falls back on any problem", asy
   const notAvail = await proposeTable(call({ main: "opus", roles: {} }), DETECTED, DEFAULT_ROSTER, ROLES, DEFAULT_POLICY)
   assert.equal(notAvail.source, "default", "a profile that is not connected is refused")
   assert.equal((await proposeTable(call("not json"), DETECTED, DEFAULT_ROSTER, ROLES, DEFAULT_POLICY)).source, "default")
-  const throws: ModelCall = async () => { throw new Error("boom") }
+  const throws: ModelCall = async () => {
+    throw new Error("boom")
+  }
   const t = await proposeTable(throws, DETECTED, DEFAULT_ROSTER, ROLES, DEFAULT_POLICY)
   assert.equal(t.source, "default")
   assert.deepEqual(t.table, planRouting(DETECTED, DEFAULT_ROSTER, ROLES, DEFAULT_POLICY).table)
@@ -246,7 +277,10 @@ test("config: empty is valid and off; unsafe needs explicit flags; keys are name
   const full = providersConfigSchema.parse({
     enabled: true,
     providers: { openai: { keyEnv: ["OPENAI_API_KEY", "OPENAI_API_KEY_2"], strategy: "round_robin" }, custom: { baseUrl: "http://127.0.0.1:8765/v1" } },
-    roster: [{ name: "jev-router", provider: "custom", model: "auto", tier: "cheap" }, { name: "opus", provider: "anthropic", model: "claude-opus-x", tier: "top" }],
+    roster: [
+      { name: "jev-router", provider: "custom", model: "auto", tier: "cheap" },
+      { name: "opus", provider: "anthropic", model: "claude-opus-x", tier: "top" },
+    ],
     main: "gpt-5",
     roles: { review: { fallback: ["opus"] } },
     policy: { allowUnsafe: ["private-remote"] },

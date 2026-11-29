@@ -14,11 +14,20 @@ export function parsePage(text: string): Omit<Page, "file" | "slug"> {
   const data: Record<string, any> = {}
   text = text.replace(/^<!--[\s\S]*?-->\r?\n/, "")
   const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
-  if (fm) { Object.assign(data, parse(fm[1]) ?? {}); text = text.slice(fm[0].length).replace(/^<!--[\s\S]*?-->\r?\n/, "") }
+  if (fm) {
+    Object.assign(data, parse(fm[1]) ?? {})
+    text = text.slice(fm[0].length).replace(/^<!--[\s\S]*?-->\r?\n/, "")
+  }
   const h1 = text.match(/^\s*# (.+)\r?\n/)
-  if (h1) { data.title ??= h1[1].trim(); text = text.slice(h1[0].length) }
+  if (h1) {
+    data.title ??= h1[1].trim()
+    text = text.slice(h1[0].length)
+  }
   const lead = text.match(/^\s*> (.+)\r?\n/)
-  if (lead && !data.description) { data.description = lead[1].trim(); text = text.slice(lead[0].length) }
+  if (lead && !data.description) {
+    data.description = lead[1].trim()
+    text = text.slice(lead[0].length)
+  }
   return { data, body: text.replace(/^\s+/, "") }
 }
 
@@ -55,7 +64,12 @@ export function docsFolder({ dir, base = "docs" }: { dir: string; base?: string 
         }
       }
       await sync()
-      if (watcher) { watcher.add(dir); watcher.on("all", (_e, f) => { if (f.startsWith(dir)) void sync() }) }
+      if (watcher) {
+        watcher.add(dir)
+        watcher.on("all", (_e, f) => {
+          if (f.startsWith(dir)) void sync()
+        })
+      }
     },
   }
 }
@@ -75,8 +89,10 @@ export function sidebarFrom(dir: string, { base = "docs", groups = [] as string[
     const g = p.data.sidebar?.group ?? fallbackGroup
     byGroup.set(g, [...(byGroup.get(g) ?? []), p])
   }
-  return [...byGroup].filter(([, ps]) => ps.length).map(([label, ps]) => ({
-    label,
-    items: ps.map((p) => ({ slug: [base, p.slug].filter(Boolean).join("/") })),
-  }))
+  return [...byGroup]
+    .filter(([, ps]) => ps.length)
+    .map(([label, ps]) => ({
+      label,
+      items: ps.map((p) => ({ slug: [base, p.slug].filter(Boolean).join("/") })),
+    }))
 }

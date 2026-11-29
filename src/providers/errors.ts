@@ -1,10 +1,19 @@
 // Failure taxonomy: one HTTP failure -> a reason -> what to do next.
 export type FailoverReason =
-  | "auth" | "billing" | "rate_limit" | "upstream_blocked" | "context_overflow" | "payload_too_large"
-  | "model_not_found" | "format_error" | "timeout" | "server_error" | "unknown"
-export type FailoverAction = "retry-same" | "rotate-credential" | "fallback-model" | "compress" | "repair-retry" | "give-up"
+  | "auth"
+  | "billing"
+  | "rate_limit"
+  | "upstream_blocked"
+  | "context_overflow"
+  | "payload_too_large"
+  | "model_not_found"
+  | "format_error"
+  | "timeout"
+  | "server_error"
+  | "unknown"
+type FailoverAction = "retry-same" | "rotate-credential" | "fallback-model" | "compress" | "repair-retry" | "give-up"
 
-export const ACTIONS: Record<FailoverReason, FailoverAction> = {
+const ACTIONS: Record<FailoverReason, FailoverAction> = {
   auth: "rotate-credential",
   billing: "rotate-credential",
   rate_limit: "rotate-credential",
@@ -18,12 +27,19 @@ export const ACTIONS: Record<FailoverReason, FailoverAction> = {
   unknown: "give-up",
 }
 
-export interface Classified { reason: FailoverReason; action: FailoverAction; retryAfterMs?: number }
+export interface Classified {
+  reason: FailoverReason
+  action: FailoverAction
+  retryAfterMs?: number
+}
 
 type Headers = Record<string, string | undefined> | { get(name: string): string | null }
 const header = (h: Headers | undefined, name: string) =>
-  !h ? undefined : typeof (h as { get?: unknown }).get === "function" ? ((h as { get(n: string): string | null }).get(name) ?? undefined)
-    : Object.entries(h as Record<string, string | undefined>).find(([k]) => k.toLowerCase() === name)?.[1]
+  !h
+    ? undefined
+    : typeof (h as { get?: unknown }).get === "function"
+      ? ((h as { get(n: string): string | null }).get(name) ?? undefined)
+      : Object.entries(h as Record<string, string | undefined>).find(([k]) => k.toLowerCase() === name)?.[1]
 
 export function retryAfterMs(h: Headers | undefined, now = Date.now()): number | undefined {
   const v = header(h, "retry-after")

@@ -4,6 +4,8 @@ description: "Run a separate Dobby beside your real one, for a trial or another 
 sidebar: { group: Guides, order: 12 }
 ---
 
+Use this to try Dobby on a throwaway repo, or to run it for another GitHub account, without touching your real install.
+
 1. Point the second install at its own folders.
 
    ```bash title="Terminal"

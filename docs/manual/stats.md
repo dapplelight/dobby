@@ -93,6 +93,52 @@ Sent: at most once a day (usage stats).
 | `props.week_cap` | number | pacing.weekCap, rounded down to a multiple of 10 |
 | `props.week_used` | number | absent when no reading exists |
 | `props.features` | object | which of these were used in the last 24 hours: dashboard, mcp_stdio, mcp_http, discord_buttons, brief_sent, deploy_tap, role_override, config_set |
+| `props.outcomes` | object | tickets that ended each way in the last 7 days, as ranges |
+| `props.fail_reasons` | object | failed or waiting tickets in the last 7 days by cause, sorted from a fixed list (the note text itself is never sent); only causes that happened |
+| `props.verify_failed` | 0 \| <25 \| 25-50 \| 50+ | share of test runs (verify) that failed in the last 7 days, in percent, as a range; absent when none ran |
+| `props.verify_main_broken` | 0 \| 1-2 \| 3-5 \| 6+ | test runs in the last 7 days that passed only because the same tests already fail on the main branch, as a range |
+| `props.test_coverage` | 0 \| 100 \| <50 \| 50-99 | share of projects that have a test command, in percent, as a range; absent with no projects |
+| `props.conflicts` | 0 \| 1-2 \| 3-5 \| 6+ | tickets made in the last 7 days to resolve a merge conflict, as a range |
+| `props.stuck` | 0 \| 1-2 \| 3-5 \| 6+ | tickets stuck in fixing for over 24 hours right now, as a range |
+| `props.blocked_twice` | 0 \| 1-2 \| 3-5 \| 6+ | tickets right now whose builder answered BLOCKED for the same reason twice, as a range |
+| `props.setup_causes` | object | tickets that waited on a machine or setup problem in the last 7 days by cause, from a fixed list: cert, credits, rule, token, project, ci; only causes that happened |
+| `props.setup_auto_fixed` | 0 \| 1-2 \| 3-5 \| 6+ | tickets that went back in the queue by themselves after a setup problem cleared, in the last 7 days, as a range |
+| `props.findings` | object | review findings in the last 7 days as ranges: applied (fixed), dismissed, and missed (a bug traced back to a pull request the review passed) |
+| `props.gate_blocks` | object | times a safety gate blocked something in the last 7 days by gate, from a fixed list: testGuard, testGuardBuild, checkEdits, coverage, proof, doneWhen, app, flows, externalCheck, verify, traceMisses, requireCheck, needsPerson; only gates that blocked |
+| `props.gate_overrides` | 0 \| 1-2 \| 3-5 \| 6+ | times you overrode a safety gate block with Allow once in the last 7 days, as a range |
+| `props.review_rounds` | 1 \| 2 \| none \| 3+ | reviews per pull request, typical value over the last 7 days |
+| `props.first_merge_days` | never \| same_day \| within_week \| later | time from the first ticket to the first merge |
+| `props.install_age_days` | 0 \| 1-6 \| 7-29 \| 30+ | days since the first usage report was prepared, as a range |
+| `props.install_method` | npm \| git | installed from npm or from a git clone |
+| `props.merge_checks` | all \| required | mergeChecks setting |
+| `props.deploy_mode` | ask \| auto | deploy setting |
+| `props.billing` | plan \| apiKey | whether runs use a plan sign-in or an API key |
+| `props.chat_backend` | terminal \| discord \| slack \| telegram | where Dobby asks you things, more exact than chat |
+| `props.commands` | list of text | which of these dobby commands ran in the last 24 hours (names only, never arguments) |
+| `props.pages` | list of text | which dashboard pages were opened in the last 24 hours |
+| `props.cost_per_ticket` | <1 \| 1-3 \| 3-10 \| 10+ | median cost of a ticket shipped in the last 7 days, in US dollars, as a range; absent when none shipped with a cost on record |
+| `props.model_picks` | object | tickets in the last 7 days whose Builder model Dobby picked automatically, by model tier, from a fixed list: haiku, sonnet, opus, other; only tiers that were used (the model name itself is never sent) |
+| `props.model_cheaper_enough` | 0 \| <50 \| 50-89 \| 90+ | share of automatically picked tickets shipped in the last 7 days that never needed a stronger model than the first pick, in percent, as a range; absent when none |
+| `props.time_to_pr` | <1h \| 1-4h \| 4-24h \| 24h+ | median time from ticket made to its first review, for tickets shipped in the last 7 days, as a range; absent when none |
+| `props.slowest_stage` | build \| verify \| review \| merge | the stage that took the most time across tickets shipped in the last 7 days, from a fixed list: build, verify, review, merge |
+| `props.size_wrong` | 0 \| <25 \| 25-50 \| 50+ | share of tickets made in the last 7 days whose size was changed afterwards (by you, a split or the context limit), in percent, as a range; absent when no tickets |
+| `props.pace_holds` | 0 \| 1-2 \| 3-5 \| 6+ | times in the last 7 days that waiting work was held because of the plan's usage limit or pacing caps, as a range |
+| `props.roles_on` | list of text | which of these roles are switched on: scout, coach, cos, lessons, standup |
+| `props.chat_kinds` | list of text | which optional chat message kinds are on (chat.* settings): ticketThreads, statusLine, commentary, fixRounds, deployedPost, morningCards, eveningDigest, usagePost, selfFixNotes, stuckPings |
+| `props.taps_answered` | 0 \| 1-2 \| 3-5 \| 6+ | chat button taps answered in the last 7 days, as a range |
+| `props.providers` | list of text | which model providers and harnesses are set up in the providers settings, from the preset list (a name that is not on the list is never sent) |
+| `props.connectors` | list of text | which connector types are in use: the chat app, MCP, an external reviewer; from discord, slack, telegram, mcp, coderabbit, greptile, copilot |
+| `props.update` | object | automatic updates in the last 7 days that installed or failed, as ranges; absent when none ran |
+| `props.migrate` | object | dobby migrate runs in the last 7 days that worked or failed, as ranges; absent when none ran |
+| `props.health_fails` | list of text | pipeline health checks failing at the last hourly run, from a fixed list: jobs, fixing, stuck, reviews, cap, merge_block_scan, merge_block, running, builds, idle, dist, dist_build, tick_log, listener_log, project_files, claude, usage, graph_db, dobby_db, disk |
+| `props.retry` | object | dobby retry runs in the last 7 days, and how many of those tickets have since shipped, as ranges; absent when none ran |
+| `props.dashboard_actions` | object | dashboard actions taken in the last 7 days, as ranges: approve, decline, hint, take_over (take_over = take-over); only actions that happened |
+| `props.experiment_keys` | list of text | which Dobby settings your A/B experiments test, by the setting's top-level name from the list of Dobby's own settings (never an experiment name, an arm name, a value or any prompt text); absent when you have no experiments |
+| `props.experiments` | object | A/B experiments in your config, built in with Dobby or made by you, as ranges; absent when none |
+| `props.experiment_ends` | object | how experiments that ended in the last 7 days ended, as ranges: promoted, stopped_early, out_of_tickets (stopped_early = stopped by you or by the safety stop; out_of_tickets = every arm got its tickets); only ones that happened |
+| `props.experiment_win` | object | how far the winning arm beat the first arm (the control) in experiments that ended in the last 7 days, as a range of points (shipped rate, sent-back rate) or percent (cost per ticket); worse = the winner did worse; absent when no experiment had a winner |
+| `props.experiment_tickets` | <10 \| 10-19 \| 20-39 \| 40+ | tickets in the smallest arm when experiments that ended in the last 7 days ended, as a range |
+| `props.skills` | object | which skills are installed, found from folder names only in your Claude skills folder and your projects' .claude/skills; file contents are never read |
 | `props.roles` | object | runs per role in the last 24 hours, as a range; only roles that ran |
 
 ### crash
@@ -109,6 +155,10 @@ Sent: when Dobby fails with an unexpected error, at most 10 a day (crash reports
 ## Never sent
 
 Repo or project names, paths, ticket or pull request titles or text, prompts, model output, code, URLs, GitHub or Discord usernames, emails, hostnames, tokens, error messages and exact times. The collector stores no IP address.
+
+## The landing page
+
+The Dobby website counts four things and nothing else: an install command copy, a click on a button (github, docs, install, setup_prompt), reaching the Get started section once a visit, and the kind of site a visit came from (search, social, github, direct, other; never the address). It sets no cookie, keeps no ID and stores no IP address, sends nothing before the page has loaded, and sends nothing when Do Not Track is on. The collector stores only a count per day (`stats-worker/migrations/0002_landing.sql`).
 
 ## The collector
 

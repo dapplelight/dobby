@@ -3,37 +3,32 @@
   "timezoneLabel": "IST",
   "github": {
     "owner": "ownerdev",
-    "accounts": [
-      "ownerdev",
-      "acmeorg"
-    ]
+    "accounts": ["ownerdev", "acmeorg"]
   },
-  "clientNames": [
-    "orion",
-    "lyra",
-    "vega",
-    "rigel",
-    "altair"
-  ],
-  "clientProjects": [
-    "shopfront"
-  ],
-  "frontDeskDenyMcp": [
-    "tally",
-    "vitals"
-  ],
+  "clientNames": ["orion", "lyra", "vega", "rigel", "altair"],
+  "clientProjects": ["shopfront"],
+  "clientWords": ["couple", "rsvp", "invite"],
+  "frontDeskDenyMcp": ["tally", "vitals"],
   "watchJobs": {
-    "prefixes": [
-      "com.acme."
-    ],
-    "daemons": [
-      "com.acme.dm-server",
-      "com.acme.dm-tunnel",
-      "com.acme.agent"
-    ]
+    "prefixes": ["com.acme."],
+    "daemons": ["com.acme.dm-server", "com.acme.dm-tunnel", "com.acme.agent"]
   },
   "paths": {
     "dashboardDist": "~/projects/dashboard/dist"
+  },
+  "chat": {
+    "ticketThreads": true,
+    "statusLine": true,
+    "commentary": true,
+    "fixRounds": true,
+    "deployedPost": true,
+    "morningCards": true,
+    "eveningDigest": true,
+    "usagePost": true,
+    "selfFixNotes": true,
+    "stuckPings": true,
+    "board": "status",
+    "briefMaxLines": 0
   },
   "discord": {
     "apps": {
@@ -51,9 +46,7 @@
       }
     },
     "extraChannels": {
-      "shopfront": [
-        "shopfront-dms"
-      ]
+      "shopfront": ["shopfront-dms"]
     }
   },
   "sizes": [

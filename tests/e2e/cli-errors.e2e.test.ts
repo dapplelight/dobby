@@ -13,7 +13,9 @@ test("goals import: gh missing from PATH exits 1 with the fix, not the success l
     assert.match(r.out, /✗ Ship the beta: the GitHub CLI \(gh\) is not installed/)
     assert.match(r.out, /Goals import did not finish/)
     assert.doesNotMatch(r.out, /Goals now live/)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("goals import: GitHub answering without a milestone exits 1; no goals to import says so", () => {
@@ -22,13 +24,17 @@ test("goals import: GitHub answering without a milestone exits 1; no goals to im
     const r = w.dobby("goals", "import", "tally") // the fake gh answers [] to a milestone POST
     assert.equal(r.code, 1, r.out)
     assert.doesNotMatch(r.out, /Goals now live/)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
   const none = world()
   try {
     const r = none.dobby("goals", "import", "tally")
     assert.equal(r.code, 0, r.out)
     assert.match(r.out, /Nothing to import/)
-  } finally { none.clean() }
+  } finally {
+    none.clean()
+  }
 })
 
 test("no claude on PATH: ask and doctor say Claude Code is not installed", () => {
@@ -41,5 +47,7 @@ test("no claude on PATH: ask and doctor say Claude Code is not installed", () =>
     const doc = w.dobbyEnv(env, "doctor")
     assert.match(doc.out, /✗ Claude Code: not installed/)
     assert.match(doc.out, /claude probe failed: Claude Code is not installed or not on PATH/)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })

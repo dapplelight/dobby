@@ -35,16 +35,22 @@ async function connect(url: string, init: RequestInit = {}) {
       for (;;) {
         const i = buf.indexOf("\n\n")
         if (i >= 0) {
-          const block = buf.slice(0, i); buf = buf.slice(i + 2)
+          const block = buf.slice(0, i)
+          buf = buf.slice(i + 2)
           const f = { event: "", data: "" }
-          for (const line of block.split("\n")) { if (line.startsWith("event:")) f.event = line.slice(6).trim(); else if (line.startsWith("data:")) f.data += line.slice(5).trim() }
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) f.event = line.slice(6).trim()
+            else if (line.startsWith("data:")) f.data += line.slice(5).trim()
+          }
           return f
         }
         const { done, value } = await reader.read()
         if (done) throw new Error("stream ended")
         buf += dec.decode(value, { stream: true })
       }
-    } finally { clearTimeout(stop) }
+    } finally {
+      clearTimeout(stop)
+    }
   }
   return { res, next, close: () => ac.abort() }
 }
@@ -62,7 +68,11 @@ test("events: a snapshot on connect, another after a DB change, both valid again
     while (f.event === "heartbeat") f = await c.next() // a heartbeat may land first
     assert.equal(f.event, "snapshot")
     assert.equal(EVENT_SCHEMAS.snapshot.parse(JSON.parse(f.data)).now.ready.length, 1)
-  } finally { c.close(); server.closeAllConnections(); server.close() }
+  } finally {
+    c.close()
+    server.closeAllConnections()
+    server.close()
+  }
 })
 
 test("events: no change, no snapshot; a heartbeat keeps the line alive", async () => {
@@ -70,8 +80,16 @@ test("events: no change, no snapshot; a heartbeat keeps the line alive", async (
   const c = await connect(`${base}/api/events`)
   try {
     assert.equal((await c.next()).event, "snapshot")
-    for (let i = 0; i < 2; i++) { const f = await c.next(); assert.equal(f.event, "heartbeat"); EVENT_SCHEMAS.heartbeat.parse(JSON.parse(f.data)) }
-  } finally { c.close(); server.closeAllConnections(); server.close() }
+    for (let i = 0; i < 2; i++) {
+      const f = await c.next()
+      assert.equal(f.event, "heartbeat")
+      EVENT_SCHEMAS.heartbeat.parse(JSON.parse(f.data))
+    }
+  } finally {
+    c.close()
+    server.closeAllConnections()
+    server.close()
+  }
 })
 
 test("events: the token is required like any other /api path", async () => {
@@ -80,19 +98,26 @@ test("events: the token is required like any other /api path", async () => {
     assert.equal((await fetch(`${base}/api/events`)).status, 401)
     assert.equal((await fetch(`${base}/api/events`, { headers: { host: "127.0.0.1" }, method: "POST" })).status, 405)
     const c = await connect(`${base}/api/events`, { headers: { "x-foreman-token": "s3cret" } })
-    assert.equal(c.res.status, 200); assert.equal((await c.next()).event, "snapshot")
+    assert.equal(c.res.status, 200)
+    assert.equal((await c.next()).event, "snapshot")
     c.close()
-  } finally { server.closeAllConnections(); server.close() }
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
 })
 
 test("schemas: a seeded snapshot validates; a wrong shape does not", () => {
   const db = open(":memory:")
-  add(db, "running", "Build the thing: x"); add(db, "ready", "Next one"); add(db, "failed", "Broken: y")
+  add(db, "running", "Build the thing: x")
+  add(db, "ready", "Next one")
+  add(db, "failed", "Broken: y")
   const limits = { five: { used: 31, resetsAt: NOW + 3_600_000 }, week: { used: 58, cap: 95, resetsAt: NOW + 86_400_000 }, ratio: 0.1, state: "running", resumesAt: null, line: "Running" }
   for (const l of [limits, { state: "unknown", line: "Plan usage unknown" }, null]) {
     const s = JSON.parse(JSON.stringify(snapshot(db, NOW, 7, l)))
     const p = Snapshot.parse(s)
-    assert.equal(p.now.building.length, 1); assert.equal(p.now.stuck.length, 1)
+    assert.equal(p.now.building.length, 1)
+    assert.equal(p.now.stuck.length, 1)
   }
   assert.throws(() => Snapshot.parse({ at: 1 }))
 })

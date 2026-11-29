@@ -12,11 +12,14 @@ export function firstLoad(dist: string): { js: number; css: number; files: strin
   const manifest = JSON.parse(readFileSync(`${dist}/.vite/manifest.json`, "utf8")) as Manifest
   const entry = Object.keys(manifest).find((k) => manifest[k].isEntry)
   if (!entry) throw new Error("no entry chunk in the Vite manifest")
-  const seen = new Set<string>(), js = new Set<string>(), css = new Set<string>()
+  const seen = new Set<string>(),
+    js = new Set<string>(),
+    css = new Set<string>()
   const walk = (k: string) => {
     if (seen.has(k)) return
     seen.add(k)
-    js.add(manifest[k].file); for (const c of manifest[k].css ?? []) css.add(c)
+    js.add(manifest[k].file)
+    for (const c of manifest[k].css ?? []) css.add(c)
     for (const i of manifest[k].imports ?? []) walk(i)
   }
   walk(entry)
@@ -37,5 +40,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const s = firstLoad(fileURLToPath(new URL("../dashboard/dist", import.meta.url)))
   console.log(`first load: JS ${(s.js / 1000).toFixed(1)} KB, CSS ${(s.css / 1000).toFixed(1)} KB gzipped (${s.files.length} files)`)
   const bad = overBudget(s)
-  if (bad.length) { console.error(bad.join("\n")); process.exit(1) }
+  if (bad.length) {
+    console.error(bad.join("\n"))
+    process.exit(1)
+  }
 }

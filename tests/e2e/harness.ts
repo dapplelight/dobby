@@ -30,16 +30,36 @@ export type Opts = {
   /** Scale for Dobby's waits (merge.ts waits 20 s for checks to register). */
   sleepScale?: number
 }
-export type Call = { n: number; role: string; model?: string; resume?: string; cwd: string; args: string[]; promptChars: number }
-export type Pr = { repo: string; number: number; title: string; body: string; head: string; base: string; draft: boolean; state: string; author: string; lastHead: string; comments: { id: number; user: string; body: string }[]; reviews: { state: string; commit_id: string; comments: unknown[] }[] }
+export type Call = { n: number; role: string; model?: string; resume?: string; cwd: string; args: string[]; promptChars: number; prompt?: string }
+export type Pr = {
+  repo: string
+  number: number
+  title: string
+  body: string
+  head: string
+  base: string
+  draft: boolean
+  state: string
+  author: string
+  lastHead: string
+  comments: { id: number; user: string; body: string }[]
+  reviews: { state: string; commit_id: string; comments: unknown[] }[]
+}
 export type Ticket = { id: number; project: string; title: string; status: string; note: string | null; branch: string | null; done_when: string }
 
-const asScenario = (s: Scenario | string | undefined): Scenario => (typeof s === "string" ? JSON.parse(readFileSync(new URL(`./scenarios/${s}.json`, import.meta.url), "utf8")) : s ?? {})
-const DOBBY_MD = (extra: string[]) => ["---", "base: main", "install: true", "verify: node --test", "priority: 5", ...extra, "---", "## Goal", "A tiny money-tracking fixture app (made up for tests).", ""].join("\n")
+const asScenario = (s: Scenario | string | undefined): Scenario => (typeof s === "string" ? JSON.parse(readFileSync(new URL(`./scenarios/${s}.json`, import.meta.url), "utf8")) : (s ?? {}))
+const DOBBY_MD = (extra: string[]) =>
+  ["---", "base: main", "install: true", "verify: node --test", "priority: 5", ...extra, "---", "## Goal", "A tiny money-tracking fixture app (made up for tests).", ""].join("\n")
 
 export function world(o: Opts = {}) {
   // A fake that is not executable is skipped by PATH lookup and the REAL claude or gh would run: refuse before anything starts.
-  for (const f of ["claude", "gh"]) { try { accessSync(`${BIN}/${f}`, constants.X_OK) } catch { throw new Error(`tests/e2e/bin/${f} must be executable (chmod +x), or the real ${f} would run`) } }
+  for (const f of ["claude", "gh"]) {
+    try {
+      accessSync(`${BIN}/${f}`, constants.X_OK)
+    } catch {
+      throw new Error(`tests/e2e/bin/${f} must be executable (chmod +x), or the real ${f} would run`)
+    }
+  }
   const root = mkdtempSync(`${tmpdir()}/dobby-e2e-`)
   const dir = { home: `${root}/home`, data: `${root}/data`, projects: `${root}/projects`, gh: `${root}/gh`, logs: `${root}/logs` }
   for (const d of Object.values(dir)) mkdirSync(d, { recursive: true })
@@ -49,22 +69,50 @@ export function world(o: Opts = {}) {
   const ghLog = `${dir.logs}/gh.jsonl`
   writeFileSync(scenarioFile, JSON.stringify(asScenario(o.scenario)))
   writeFileSync(usageFile, JSON.stringify(o.usage ?? {}))
-  writeFileSync(`${dir.home}/.gitconfig`, "[user]\n\tname = Dobby Test\n\temail = test@example.test\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[protocol \"file\"]\n\tallow = always\n")
-  writeFileSync(`${root}/config.json`, JSON.stringify({
-    timezone: "Asia/Kolkata", github: { owner: "acme", accounts: ["acme"] }, paths: { projects: dir.projects, data: dir.data, usageCli: `${BIN}/usage.js` },
-    scout: { enabled: false }, safety: { preset: "balanced", rules: {}, classifier: "none", unsure: "allow" },
-    ...o.config,
-  }))
+  writeFileSync(
+    `${dir.home}/.gitconfig`,
+    '[user]\n\tname = Dobby Test\n\temail = test@example.test\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[protocol "file"]\n\tallow = always\n',
+  )
+  writeFileSync(
+    `${root}/config.json`,
+    JSON.stringify({
+      timezone: "Asia/Kolkata",
+      github: { owner: "acme", accounts: ["acme"] },
+      paths: { projects: dir.projects, data: dir.data, usageCli: `${BIN}/usage.js` },
+      // Memory, load, swap and disk floors off, as the unit tests do: the host's readings must not decide these runs (a busy Mac held every build).
+      builders: { minFreePct: 0, maxLoadPerCore: 64, maxSwapGb: 1024 },
+      build: { minFreeGb: 0 },
+      coach: { enabled: false },
+      safety: { preset: "balanced", rules: {}, classifier: "none", unsure: "allow" },
+      ...o.config,
+    }),
+  )
   writeFileSync(`${root}/secrets.env`, "")
 
   // The child's whole environment. process.env is not copied, so a real token or key in the test runner's shell cannot leak in.
   const env: Record<string, string> = {
-    PATH: `${BIN}:${process.env.PATH ?? ""}`, HOME: dir.home, TMPDIR: process.env.TMPDIR ?? tmpdir(), LANG: "C.UTF-8",
-    GIT_CONFIG_GLOBAL: `${dir.home}/.gitconfig`, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
-    DOBBY_DIR: dir.data, DOBBY_SECRETS: `${root}/secrets.env`, DOBBY_CONFIG: `${root}/config.json`, DOBBY_PROJECTS: dir.projects,
-    DOBBY_BUILDER_SANDBOX: "off", DOBBY_TICK_SCAN: "off", JEV_API_KEY: "", DOBBY_SLEEP_SCALE: String(o.sleepScale ?? 0),
-    DOBBY_FAKE_SCENARIO: scenarioFile, DOBBY_FAKE_LOG: callLog, DOBBY_FAKE_STATE: `${dir.logs}/state`, DOBBY_FAKE_USAGE: usageFile,
-    DOBBY_FAKE_GH_DIR: dir.gh, DOBBY_FAKE_GH_LOG: ghLog, DOBBY_FAKE_GH_USER: "acme",
+    PATH: `${BIN}:${process.env.PATH ?? ""}`,
+    HOME: dir.home,
+    TMPDIR: process.env.TMPDIR ?? tmpdir(),
+    LANG: "C.UTF-8",
+    GIT_CONFIG_GLOBAL: `${dir.home}/.gitconfig`,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    DOBBY_DIR: dir.data,
+    DOBBY_SECRETS: `${root}/secrets.env`,
+    DOBBY_CONFIG: `${root}/config.json`,
+    DOBBY_PROJECTS: dir.projects,
+    DOBBY_BUILDER_SANDBOX: "off",
+    DOBBY_TICK_SCAN: "off",
+    JEV_API_KEY: "",
+    DOBBY_SLEEP_SCALE: String(o.sleepScale ?? 0),
+    DOBBY_FAKE_SCENARIO: scenarioFile,
+    DOBBY_FAKE_LOG: callLog,
+    DOBBY_FAKE_STATE: `${dir.logs}/state`,
+    DOBBY_FAKE_USAGE: usageFile,
+    DOBBY_FAKE_GH_DIR: dir.gh,
+    DOBBY_FAKE_GH_LOG: ghLog,
+    DOBBY_FAKE_GH_USER: "acme",
     ...(process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}),
     ...Object.fromEntries(Object.entries(o.env ?? {}).map(([k, v]) => [k, v.replaceAll("{root}", root)])),
   }
@@ -77,19 +125,26 @@ export function world(o: Opts = {}) {
 
   // The fixture projects: each a bare "GitHub" repo with one commit, and a clone of it under projects/.
   const makeProject = (name: string) => {
-    const bare = `${dir.gh}/github.com/acme/${name}.git`, clone = `${dir.projects}/${name}`, seed = `${root}/seed-${name}`
+    const bare = `${dir.gh}/github.com/acme/${name}.git`,
+      clone = `${dir.projects}/${name}`,
+      seed = `${root}/seed-${name}`
     mkdirSync(seed)
     git(seed, "init", "-q")
     const files: Record<string, string> = {
       "package.json": JSON.stringify({ name: `${name}-fixture`, private: true, type: "module", scripts: { test: "node --test" } }, null, 2) + "\n",
       "src/greet.js": "export const greet = (name) => `Hello, ${name}`\n",
-      "test/greet.test.js": "import assert from \"node:assert/strict\"\nimport { test } from \"node:test\"\nimport { greet } from \"../src/greet.js\"\n\ntest(\"greet\", () => assert.equal(greet(\"Asha\"), \"Hello, Asha\"))\n",
-      "dobby.md": DOBBY_MD(name === "tally" ? o.project ?? [] : []),
+      "test/greet.test.js":
+        'import assert from "node:assert/strict"\nimport { test } from "node:test"\nimport { greet } from "../src/greet.js"\n\ntest("greet", () => assert.equal(greet("Asha"), "Hello, Asha"))\n',
+      "dobby.md": DOBBY_MD(name === "tally" ? (o.project ?? []) : []),
       ".gitignore": "node_modules\n",
       ...(name === "tally" ? o.files : {}),
     }
-    for (const [p, body] of Object.entries(files)) { mkdirSync(dirname(`${seed}/${p}`), { recursive: true }); writeFileSync(`${seed}/${p}`, body) }
-    git(seed, "add", "-A"); git(seed, "commit", "-qm", "Fixture app")
+    for (const [p, body] of Object.entries(files)) {
+      mkdirSync(dirname(`${seed}/${p}`), { recursive: true })
+      writeFileSync(`${seed}/${p}`, body)
+    }
+    git(seed, "add", "-A")
+    git(seed, "commit", "-qm", "Fixture app")
     mkdirSync(dirname(bare), { recursive: true })
     git(root, "clone", "-q", "--bare", seed, bare)
     git(root, "clone", "-q", bare, clone)
@@ -104,14 +159,36 @@ export function world(o: Opts = {}) {
   }
   const dobby = (...a: string[]) => dobbyEnv({}, ...a)
   // First CLI call creates the database. These runs must not wander off: planning, scouting and the board are not under test.
-  dobby("pause", "planning"); dobby("pause", "scout")
+  dobby("pause", "planning")
+  dobby("pause", "scout")
   const db = () => new Database(`${dir.data}/dobby.db`)
-  const withDb = <T>(f: (d: Database.Database) => T): T => { const d = db(); try { return f(d) } finally { d.close() } }
+  const withDb = <T>(f: (d: Database.Database) => T): T => {
+    const d = db()
+    try {
+      return f(d)
+    } finally {
+      d.close()
+    }
+  }
   for (const n of ["tally", ...(o.moreProjects ?? [])]) withDb((d) => d.prepare("INSERT OR REPLACE INTO kv VALUES (?, '1')").run(`onboarded:${n}`))
 
-  const jsonl = <T>(f: string): T[] => (existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
+  const jsonl = <T>(f: string): T[] =>
+    existsSync(f)
+      ? readFileSync(f, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+      : []
   const w = {
-    root, dir, repo, bareRepo, env, dobby, dobbyEnv, git, sh,
+    root,
+    dir,
+    repo,
+    bareRepo,
+    env,
+    dobby,
+    dobbyEnv,
+    git,
+    sh,
     /** A ready ticket (status ready, size S); returns its id. */
     addTicket(title: string, doneWhen = "", size = "S", priority = 50, project = "tally"): number {
       const r = dobby("add", project, title, doneWhen, size, String(priority))
@@ -142,7 +219,13 @@ export function world(o: Opts = {}) {
     outbox: () => (existsSync(`${dir.data}/outbox.log`) ? readFileSync(`${dir.data}/outbox.log`, "utf8") : ""),
     /** Commit subjects on the bare repo's main, newest first. */
     mainLog: () => git(bareRepo, "log", "--format=%s", "main").trim().split("\n"),
-    mainFile: (p: string) => { try { return git(bareRepo, "show", `main:${p}`) } catch { return undefined } },
+    mainFile: (p: string) => {
+      try {
+        return git(bareRepo, "show", `main:${p}`)
+      } catch {
+        return undefined
+      }
+    },
     branches: () => git(bareRepo, "for-each-ref", "--format=%(refname:short)", "refs/heads").trim().split("\n").filter(Boolean),
     usage: (u: { five?: number; week?: number }) => writeFileSync(usageFile, JSON.stringify(u)),
     scenario: (s: Scenario | string) => writeFileSync(scenarioFile, JSON.stringify(asScenario(s))),

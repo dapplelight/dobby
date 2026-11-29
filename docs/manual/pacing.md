@@ -16,7 +16,7 @@ week   ▕█████░░░░░▏ 49% (cap 95%)
 
 ## The weekly cap
 
-Dobby stops starting work at `pacing.weekCap`, 95% by default. The rest of the week stays yours.
+Dobby stops starting work at `pacing.weekCap`, 95% by default for new installs. The rest of the week stays yours. Whatever the cap, Dobby never runs at 100% of either window, so it never spends Claude's extra usage (see [Cap spend](cap-spend.md#claude-extra-usage)).
 
 The cap covers every role, reviews included. The dashboard calls it Stop at. To change it, see [Cap spend](cap-spend.md).
 
@@ -36,7 +36,7 @@ To lift the cap for the rest of this window, run the command it prints:
 dobby do keepgoing 90
 ```
 
-With Discord set up, the pause message has buttons that do the same.
+With Discord set up, the pause message has buttons that do the same, up to 90%. At 90% or more there is nothing left to lift.
 
 ## When usage cannot be read
 

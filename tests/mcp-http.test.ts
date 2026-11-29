@@ -30,7 +30,8 @@ function setup(o: { token?: string | null; host?: string } = {}) {
     const r = await rpc("tools/call", { name, arguments: args })
     return { res: r, body: await r.text() }
   }
-  const ticket = (title: string, status = "backlog", note: string | null = null) => Number(db.prepare("INSERT INTO tickets (project,title,status,note,created_at,updated_at) VALUES ('tally',?,?,?,datetime('now'),datetime('now'))").run(title, status, note).lastInsertRowid)
+  const ticket = (title: string, status = "backlog", note: string | null = null) =>
+    Number(db.prepare("INSERT INTO tickets (project,title,status,note,created_at,updated_at) VALUES ('tally',?,?,?,datetime('now'),datetime('now'))").run(title, status, note).lastInsertRowid)
   return { db, calls, rpc, call, ticket, app: a }
 }
 const result = (body: string) => {
@@ -39,13 +40,16 @@ const result = (body: string) => {
 }
 const INIT = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } }
 
-test("initialize and tools/list with the bearer token: 200 and the five tools", async () => {
+test("initialize and tools/list with the bearer token: 200 and the seven tools", async () => {
   const s = setup()
   const i = await s.rpc("initialize", INIT)
   assert.equal(i.status, 200)
   const l = await s.rpc("tools/list")
   assert.equal(l.status, 200)
-  assert.deepEqual(result(await l.text()).result?.tools?.map((t) => t.name), ["dobby_read", "dobby_docs", "dobby_ticket", "dobby_pause", "dobby_decide"])
+  assert.deepEqual(
+    result(await l.text()).result?.tools?.map((t) => t.name),
+    ["dobby_read", "job_status", "dobby_setup_progress", "dobby_docs", "dobby_ticket", "dobby_pause", "dobby_decide", "dobby_setup"],
+  )
   const x = await s.rpc("tools/list", {}, { "x-foreman-token": TOKEN }) // the dashboard's own header works too
   assert.equal(x.status, 200)
 })
@@ -64,7 +68,11 @@ for (const host of ["127.0.0.1", "100.64.0.1"]) {
     assert.equal((await s.rpc("tools/list", {}, { authorization: `Bearer ${TOKEN}`, origin: "https://evil.example" })).status, 403)
     assert.equal((await s.rpc("tools/list", {}, { authorization: `Bearer ${TOKEN}`, origin: "http://127.0.0.1:4710" })).status, 200) // our own origin
     assert.equal((await s.rpc("tools/list", {}, { authorization: `Bearer ${TOKEN}`, "content-type": "text/plain" })).status, 415)
-    const big = await s.app.request("/mcp", { method: "POST", headers: { ...HEADERS, host: "127.0.0.1:4710", authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ pad: "x".repeat(1024 * 1024 + 10) }) })
+    const big = await s.app.request("/mcp", {
+      method: "POST",
+      headers: { ...HEADERS, host: "127.0.0.1:4710", authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ pad: "x".repeat(1024 * 1024 + 10) }),
+    })
     assert.equal(big.status, 413)
   })
 }
@@ -99,9 +107,17 @@ test("dobby_read job: a running ticket, a non-running one, an unknown id", async
 
 test("the token is never in a response body, nor in `dobby add mcp --http` output", async () => {
   const s = setup()
-  for (const [m, p] of [["initialize", INIT], ["tools/list", {}]] as const) assert.ok(!(await (await s.rpc(m, p)).text()).includes(TOKEN))
+  for (const [m, p] of [
+    ["initialize", INIT],
+    ["tools/list", {}],
+  ] as const)
+    assert.ok(!(await (await s.rpc(m, p)).text()).includes(TOKEN))
   assert.ok(!(await (await s.rpc("tools/list", {}, { authorization: "Bearer wrong" })).text()).includes(TOKEN))
-  const r = spawnSync(new URL("../bin/dobby", import.meta.url).pathname, ["add", "mcp", "--http", "--url", "https://m.example.ts.net"], { encoding: "utf8", env: { ...process.env, DASHBOARD_TOKEN: TOKEN }, input: "" })
+  const r = spawnSync(new URL("../bin/dobby", import.meta.url).pathname, ["add", "mcp", "--http", "--url", "https://m.example.ts.net"], {
+    encoding: "utf8",
+    env: { ...process.env, DASHBOARD_TOKEN: TOKEN },
+    input: "",
+  })
   assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN))
   assert.match(r.stdout, /claude mcp add --scope user --transport http dobby https:\/\/m\.example\.ts\.net\/mcp --header "Authorization: Bearer \$DASHBOARD_TOKEN"/)
 })

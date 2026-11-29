@@ -35,7 +35,8 @@ test("pause all: running tickets read ready with a paused note and no claim; res
 test("a cancelled build winding down cannot overwrite 'cancelled by the owner' with its own failure note", () => {
   const { id } = addTicket(db, { project: "tally", title: "Cancelled" })
   setTicket(db, id, { status: "declined", note: "cancelled by the owner" })
-  kv(`cancel:${id}`); kv(`build:${id}`)
+  kv(`cancel:${id}`)
+  kv(`build:${id}`)
   setTicket(db, id, { status: "ready", note: "Claude did not start: spawn claude ENOENT" })
   setTicket(db, id, { note: "crashed: spawn claude ENOENT" })
   const t = getTicket(db, id)!
@@ -53,23 +54,33 @@ test("verify output keeps arrival order: the failing check's stderr is not burie
 const git = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" })
 const repo = () => {
   const r = mkdtempSync(`${dir}/repo-`)
-  git(r, "init", "-q", "-b", "main"); writeFileSync(`${r}/a.txt`, "a"); writeFileSync(`${r}/package.json`, "{}"); writeFileSync(`${r}/.gitignore`, "ignored.txt\n")
-  git(r, "add", "."); git(r, "commit", "-qm", "base"); git(r, "update-ref", "refs/remotes/origin/main", "HEAD")
+  git(r, "init", "-q", "-b", "main")
+  writeFileSync(`${r}/a.txt`, "a")
+  writeFileSync(`${r}/package.json`, "{}")
+  writeFileSync(`${r}/.gitignore`, "ignored.txt\n")
+  git(r, "add", ".")
+  git(r, "commit", "-qm", "base")
+  git(r, "update-ref", "refs/remotes/origin/main", "HEAD")
   return r
 }
 const staged = (r: string) => git(r, "diff", "--cached", "--name-only").stdout.split("\n").filter(Boolean).sort()
 
 test("auto-commit staging leaves untracked lockfiles, build output and ignored files alone", async () => {
   const r = repo()
-  writeFileSync(`${r}/a.txt`, "changed"); writeFileSync(`${r}/new.ts`, "x"); writeFileSync(`${r}/package-lock.json`, "{}"); writeFileSync(`${r}/ignored.txt`, "i")
-  mkdirSync(`${r}/dist`); writeFileSync(`${r}/dist/x.js`, "x")
+  writeFileSync(`${r}/a.txt`, "changed")
+  writeFileSync(`${r}/new.ts`, "x")
+  writeFileSync(`${r}/package-lock.json`, "{}")
+  writeFileSync(`${r}/ignored.txt`, "i")
+  mkdirSync(`${r}/dist`)
+  writeFileSync(`${r}/dist/x.js`, "x")
   await stageWork(r, "main")
   assert.deepEqual(staged(r), ["a.txt", "new.ts"])
 })
 
 test("a lockfile goes in when the ticket changed package.json", async () => {
   const r = repo()
-  writeFileSync(`${r}/package.json`, `{"dependencies":{"x":"1"}}`); writeFileSync(`${r}/package-lock.json`, "{}")
+  writeFileSync(`${r}/package.json`, `{"dependencies":{"x":"1"}}`)
+  writeFileSync(`${r}/package-lock.json`, "{}")
   await stageWork(r, "main")
   assert.deepEqual(staged(r), ["package-lock.json", "package.json"])
 })
@@ -77,5 +88,6 @@ test("a lockfile goes in when the ticket changed package.json", async () => {
 test("an API-key pause ping offers no plan-window buttons", async () => {
   const { keepGoingCaps } = await import("../src/lib.ts")
   assert.deepEqual(keepGoingCaps(50, true), [])
-  assert.deepEqual(keepGoingCaps(75, false), [80, 90, 100])
+  assert.deepEqual(keepGoingCaps(75, false), [80, 90]) // never 100: Claude's extra usage starts there
+  assert.deepEqual(keepGoingCaps(90, false), [])
 })

@@ -10,7 +10,8 @@ test("5. Claude is signed out: work stops, the owner hears once, the ticket wait
   const w = world({ scenario: "signed-out" })
   try {
     const id = w.addTicket(...TICKET)
-    const first = w.tick(), second = w.tick()
+    const first = w.tick(),
+      second = w.tick()
     assert.match(first.out, /Claude is signed out/)
     assert.match(first.out, /ticket put back, worker stops/)
     assert.equal(w.ticket(id).status, "ready", "put back, not failed")
@@ -19,7 +20,9 @@ test("5. Claude is signed out: work stops, the owner hears once, the ticket wait
     assert.deepEqual(w.prs(), [])
     assert.deepEqual(w.mainLog(), ["Fixture app"])
     assert.match(second.out, /signed out/)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("6. the week cap is reached: no build starts, and `dobby limits` says why", () => {
@@ -38,7 +41,9 @@ test("6. the week cap is reached: no build starts, and `dobby limits` says why",
     w.usage({ five: 20, week: 20 })
     w.runUntilIdle()
     assert.equal(w.ticket(id).status, "shipped")
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 // Real bug the end-to-end run found, fixed (budgetAllows in src/lib.ts used to check the 5-hour pace cap before the weekly cap). Over the weekly cap,
@@ -55,7 +60,9 @@ test("6b. over the weekly cap with the 5-hour window also high, the reason is th
     assert.match(w.outbox(), /weekly at 99% \(your cap is 95%\)/, "the ping names the weekly cap")
     assert.match(w.outbox(), /resumes /, "and when it resets")
     assert.doesNotMatch(w.outbox(), /5-hour window at/, "and does not blame the 5-hour window")
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("merges paused on a fresh install: the PR opens and waits; nothing merges until `resume merges`", () => {
@@ -76,5 +83,7 @@ test("merges paused on a fresh install: the PR opens and waits; nothing merges u
     assert.equal(w.prs()[0].state, "MERGED", scan.out)
     assert.equal(w.ticket(id).status, "shipped")
     assert.deepEqual(w.mainLog(), ["Add a farewell helper (#1)", "Fixture app"])
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })

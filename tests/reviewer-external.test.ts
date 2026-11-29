@@ -17,12 +17,20 @@ const rv = await import("../src/graphs/review.ts")
 
 const github = cfg.config().github // the owner fixture: the accounts are read per call now
 const use = (review?: object) => cfg.setConfig(review ? { ...cfg.defaults(), github, review } : undefined)
-const REPO = "ownerdev/tally", SHA = "head123abc"
+const REPO = "ownerdev/tally",
+  SHA = "head123abc"
 type Fake = { checkRuns?: string; statuses?: string; reviews?: string; threads?: object[] | null; fail?: string; checks?: string; mergeState?: string; head?: string }
-const thread = (o: { login?: string; type?: string; resolved?: boolean; outdated?: boolean; body?: string } = {}) =>
-  ({ isResolved: !!o.resolved, isOutdated: !!o.outdated, path: "src/a.ts", line: 4, comments: { nodes: [{ body: o.body ?? "Null check missing.", author: { login: o.login ?? "coderabbitai", __typename: o.type ?? (o.login === "ownerdev" ? "User" : "Bot") } }] } })
+const thread = (o: { login?: string; type?: string; resolved?: boolean; outdated?: boolean; body?: string } = {}) => ({
+  isResolved: !!o.resolved,
+  isOutdated: !!o.outdated,
+  path: "src/a.ts",
+  line: 4,
+  comments: { nodes: [{ body: o.body ?? "Null check missing.", author: { login: o.login ?? "coderabbitai", __typename: o.type ?? (o.login === "ownerdev" ? "User" : "Bot") } }] },
+})
 function fake(o: Fake) {
-  const calls: string[][] = [], pings: string[] = [], deployed: string[] = []
+  const calls: string[][] = [],
+    pings: string[] = [],
+    deployed: string[] = []
   const run = (cmd: string, args: string[], _cwd?: string) => {
     assert.ok(cmd === "gh" || cmd === "git", `no shell: ${cmd}`)
     calls.push([cmd, ...args])
@@ -37,13 +45,28 @@ function fake(o: Fake) {
     if (args[0] === "pr" && args[1] === "merge") return { ok: true, out: "merged" }
     if (args[0] === "pr" && args[1] === "view" && a.includes("-q .state")) return { ok: true, out: `${o.mergeState ?? "MERGED"}\n` }
     if (args[0] === "pr" && args[1] === "view" && a.includes("-q .title")) return { ok: true, out: "Fix the footer\n" }
-    if (args[0] === "pr" && args[1] === "view") return { ok: true, out: JSON.stringify({ title: "Fix the footer", headRefName: o.head ?? "foreman/5", headRefOid: SHA, baseRefName: "main", state: "OPEN", isCrossRepository: false, files: [] }) }
+    if (args[0] === "pr" && args[1] === "view")
+      return {
+        ok: true,
+        out: JSON.stringify({ title: "Fix the footer", headRefName: o.head ?? "foreman/5", headRefOid: SHA, baseRefName: "main", state: "OPEN", isCrossRepository: false, files: [] }),
+      }
     return { ok: true, out: "" }
   }
   const claude = (async () => assert.fail("Dobby must not review in external mode")) as any
   const notify = (async (t: string) => (pings.push(t), true)) as any
   const project = { name: "tally", repo: `${dir}/projects/tally`, base: "main", install: "true", verify: "true", priority: 5, jev: false, paused: false, rules: "" }
-  const deps = { run, claude, notify, sleep: () => {}, projects: { tally: project } as any, ping: async (_k: string, t: string) => { pings.push(t) }, settle: async () => {}, deploy: async (_db: unknown, n: string) => (deployed.push(n), "deployed") }
+  const deps = {
+    run,
+    claude,
+    notify,
+    sleep: () => {},
+    projects: { tally: project } as any,
+    ping: async (_k: string, t: string) => {
+      pings.push(t)
+    },
+    settle: async () => {},
+    deploy: async (_db: unknown, n: string) => (deployed.push(n), "deployed"),
+  }
   return { calls, pings, deployed, deps }
 }
 const S = (o: object = {}) => ({ ...ext.reviewSettings({ review: { provider: "external", ...o } }) })
@@ -75,7 +98,10 @@ test("gate: waits until the check reports on this head; success + no threads pas
   assert.equal(g({ statuses: "CodeRabbit\tsuccess" }).state, "pass")
   assert.equal(g({ checkRuns: "1\tcoderabbitai\tcompleted\tfailure\n2\tcoderabbitai\tcompleted\tsuccess" }).state, "pass") // newest run wins
   assert.match(g({ statuses: "CodeRabbit\tfailure" }).why, /check failed/)
-  assert.match(g({ statuses: "CodeRabbit\tsuccess", reviews: `coderabbitai[bot]\tCHANGES_REQUESTED\told\tBot\nownerdev\tAPPROVED\t${SHA}\tUser\ncoderabbitai[bot]\tCOMMENTED\t${SHA}\tBot` }).why, /requested changes/)
+  assert.match(
+    g({ statuses: "CodeRabbit\tsuccess", reviews: `coderabbitai[bot]\tCHANGES_REQUESTED\told\tBot\nownerdev\tAPPROVED\t${SHA}\tUser\ncoderabbitai[bot]\tCOMMENTED\t${SHA}\tBot` }).why,
+    /requested changes/,
+  )
   assert.equal(g({ statuses: "CodeRabbit\tsuccess", reviews: `coderabbitai[bot]\tCHANGES_REQUESTED\told\tBot\ncoderabbitai[bot]\tAPPROVED\t${SHA}\tBot` }).state, "pass")
   const blocked = g({ statuses: "CodeRabbit\tsuccess", threads: [thread(), thread({ resolved: true }), thread({ outdated: true }), thread({ login: "ownerdev" })] })
   assert.equal(blocked.state, "block")
@@ -105,7 +131,8 @@ test("step: no report within the timeout pings #needs-you once and never merges;
   assert.equal(f.pings.length, 1)
   assert.match(f.pings[0], /CodeRabbit has not reported on head123 after 30 min/)
   // a paused reviews level: read only, no ping
-  const quiet = fake({}), db2 = open(":memory:")
+  const quiet = fake({}),
+    db2 = open(":memory:")
   await ext.externalStep(db2, quiet.deps as any, REPO, 7, SHA, { now: t0 })
   await ext.externalStep(db2, quiet.deps as any, REPO, 7, SHA, { now: t0 + 31 * 60_000, act: false })
   assert.equal(quiet.pings.length, 0)
@@ -137,7 +164,8 @@ test("step: blocking bot threads become one fix ticket per head (quoted as data)
   assert.doesNotMatch(f.pings[0], /Null check/) // bot text never goes to Discord
   // externalFix off: straight to the owner
   use({ provider: "external", externalFix: false })
-  const g = fake({ statuses: "CodeRabbit\tsuccess", threads: [thread()] }), db2 = open(":memory:")
+  const g = fake({ statuses: "CodeRabbit\tsuccess", threads: [thread()] }),
+    db2 = open(":memory:")
   await ext.externalStep(db2, g.deps as any, REPO, 7, SHA)
   assert.equal((db2.prepare("SELECT count(*) n FROM tickets").get() as { n: number }).n, 0)
   assert.match(g.pings[0], /Auto-fix is off/)
@@ -188,7 +216,19 @@ test("scan: external mode runs no local review and checks the external gate only
   use({ provider: "external" })
   const db = open(":memory:")
   const f = fake({ statuses: "CodeRabbit\tsuccess" })
-  const run = (cmd: string, args: string[], cwd?: string) => args[0] === "pr" && args[1] === "list" ? { ok: true, out: JSON.stringify([{ number: 7, headRefOid: SHA, isDraft: false, author: { login: "ownerdev" } }, { number: 8, headRefOid: "d", isDraft: true }, { number: 9, headRefOid: "e", isDraft: false, author: { login: "alice" } }]) } : args[0] === "log" ? { ok: true, out: `${Math.floor(Date.now() / 1000)}\n` } : f.deps.run(cmd, args, cwd)
+  const run = (cmd: string, args: string[], cwd?: string) =>
+    args[0] === "pr" && args[1] === "list"
+      ? {
+          ok: true,
+          out: JSON.stringify([
+            { number: 7, headRefOid: SHA, isDraft: false, author: { login: "ownerdev" } },
+            { number: 8, headRefOid: "d", isDraft: true },
+            { number: 9, headRefOid: "e", isDraft: false, author: { login: "alice" } },
+          ]),
+        }
+      : args[0] === "log"
+        ? { ok: true, out: `${Math.floor(Date.now() / 1000)}\n` }
+        : f.deps.run(cmd, args, cwd)
   const out = await rv.scan(db, { deps: { ...f.deps, run } as any, budget: () => ({ ok: true, why: "" }), review: async () => assert.fail("no local review") })
   assert.ok(out.includes(`${REPO} #7: CodeRabbit: CodeRabbit passed head123`), out.join("\n"))
   assert.ok(!out.some((l) => l.includes("#8")), out.join("\n"))

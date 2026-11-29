@@ -12,7 +12,10 @@ process.env.DOBBY_API_KEY = "sk-test"
 process.env.JEV_API_KEY = ""
 mkdirSync(`${dir}/data`, { recursive: true })
 writeFileSync(process.env.DOBBY_SECRETS, "")
-writeFileSync(`${dir}/claude`, `#!/bin/sh\ncat > /dev/null\nprintf '%s|%s' "$ANTHROPIC_API_KEY" "$ANTHROPIC_CUSTOM_HEADERS" > ${dir}/seen.txt\necho '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s1","num_turns":1,"total_cost_usd":0}'\n`)
+writeFileSync(
+  `${dir}/claude`,
+  `#!/bin/sh\ncat > /dev/null\nprintf '%s|%s' "$ANTHROPIC_API_KEY" "$ANTHROPIC_CUSTOM_HEADERS" > ${dir}/seen.txt\necho '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s1","num_turns":1,"total_cost_usd":0}'\n`,
+)
 chmodSync(`${dir}/claude`, 0o755)
 process.env.PATH = `${dir}:${process.env.PATH}`
 const { open } = await import("../src/db.ts")
@@ -27,7 +30,10 @@ test("with billing.workspaceId set, Claude Code gets the header and Messages cal
     await claude(db, { project: "p", kind: "build", model: "sonnet", prompt: "hi", cwd: dir })
     assert.equal(readFileSync(`${dir}/seen.txt`, "utf8"), workspaceId ? "sk-test|anthropic-workspace-id: wrkspc_abc" : "sk-test|")
     let sent: Record<string, string> = {}
-    const f = (async (_u: unknown, i?: RequestInit) => { sent = i?.headers as Record<string, string>; return new Response(JSON.stringify({ content: [] }), { status: 200 }) }) as unknown as typeof fetch
+    const f = (async (_u: unknown, i?: RequestInit) => {
+      sent = i?.headers as Record<string, string>
+      return new Response(JSON.stringify({ content: [] }), { status: 200 })
+    }) as unknown as typeof fetch
     await callApi(db, "haiku", "hi", f)
     assert.equal(sent["anthropic-workspace-id"], workspaceId)
   }

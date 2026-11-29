@@ -6,7 +6,7 @@ sidebar: { group: Reference, order: 9 }
 
 | Path | What |
 |---|---|
-| `~/.config/dobby/config.json` | Your settings. `dobby config path` prints where it is, and `dobby config show` prints the merged settings with secrets redacted. |
+| `~/.config/dobby/config.json` | Your settings. `dobby config path` prints where it is (and the data folder with `dobby.db`), and `dobby config show` prints the merged settings with secrets redacted. |
 | `~/.config/dobby/secrets.env` | Tokens and keys, readable only by you. No command prints them. |
 | `~/.config/dobby/projects/` | One project file per repo, with its knowledge and onboarding notes. |
 | `~/.config/dobby/private-terms.txt` | Words that must never appear in text Dobby posts to a public repo. |

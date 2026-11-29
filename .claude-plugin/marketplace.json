@@ -1,13 +1,11 @@
 {
   "name": "dobby",
-  "owner": {
-    "name": "Dobby AI"
-  },
+  "owner": { "name": "Dobby AI" },
   "plugins": [
     {
       "name": "dobby",
       "source": "./plugins/dobby",
-      "description": "Drive Dobby from Claude Code over MCP. /dobby:try reads the docs and your repo first and says whether Dobby fits."
+      "description": "Set up Dobby with Claude Code: the dobby-setup skill, usable before Dobby is installed."
     },
     {
       "name": "dobby-reviewer",

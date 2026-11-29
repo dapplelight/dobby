@@ -5,3 +5,7 @@ graphify-out/
 .env*
 dist/
 docs/design/dashboard/shots/
+dist.prev/
+test-results/
+defaults.json
+.tmp-verify/

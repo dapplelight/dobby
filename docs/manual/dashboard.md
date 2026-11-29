@@ -4,6 +4,8 @@ description: "Open the local dashboard, act on what needs you, use its keys, and
 sidebar: { group: Guides, order: 6 }
 ---
 
+Dashboard v1: a better v2 is coming. Everything here also works from the terminal or Claude Code.
+
 ```bash title="Terminal"
 dobby add dashboard
 dobby dashboard open

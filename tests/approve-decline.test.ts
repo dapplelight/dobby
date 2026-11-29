@@ -21,7 +21,9 @@ const run = (...a: string[]) => spawnSync(new URL("../bin/dobby", import.meta.ur
 const status = (id: number) => (db.prepare("SELECT status FROM tickets WHERE id=?").get(id) as { status: string }).status
 /** A ticket whose graph thread waits at the gate, like the old tickets that were waiting for the owner. `onto` makes approve fail fast at the push instead of opening a PR. */
 const atGate = async (title: string) => {
-  const id = Number(db.prepare("INSERT INTO tickets (project,title,status,onto,created_at,updated_at) VALUES ('tally',?,'review','foreman/none',datetime('now'),datetime('now'))").run(title).lastInsertRowid)
+  const id = Number(
+    db.prepare("INSERT INTO tickets (project,title,status,onto,created_at,updated_at) VALUES ('tally',?,'review','foreman/none',datetime('now'),datetime('now'))").run(title).lastInsertRowid,
+  )
   const app = compileTicketGraph(db)
   await app.invoke(new Command({ goto: "gate", update: { ticketId: id, branch: "foreman/none", summary: "s", verdict: { pass: true, reason: "ok" } } }), thread(id))
   assert.deepEqual((await app.getState(thread(id))).next, ["gate"])
@@ -29,7 +31,8 @@ const atGate = async (title: string) => {
 }
 
 test("approve and decline resume the gate: decline declines the ticket, approve goes on to ship", async () => {
-  const no = await atGate("Decline me"), yes = await atGate("Approve me")
+  const no = await atGate("Decline me"),
+    yes = await atGate("Approve me")
   assert.match(run("decline", String(no)).stdout, /Decline me: declined/)
   assert.equal(status(no), "declined")
   assert.match(run("approve", String(yes)).stdout, /Approve me: failed: push/) // ship ran; its push fails: the repo is the temp dir (paths.projects), not a git clone, so nothing can reach a real origin

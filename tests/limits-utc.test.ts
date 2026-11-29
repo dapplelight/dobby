@@ -10,9 +10,9 @@ process.env.DOBBY_CONFIG = `${dir}/c.json`
 process.env.DOBBY_DIR = dir
 const { limits } = await import("../src/view.ts")
 
-const H = 3600_000, D = 24 * H
+const H = 3600_000,
+  D = 24 * H
 const now = Date.parse("2026-10-25T08:00:00Z") // a Sunday
-
 
 test("limits in UTC: resume times carry the UTC label and no offset", () => {
   const five = limits({ fiveUsed: 95, weekUsed: 40, weekMsToReset: 4 * D, fiveMsToReset: 2 * H }, { weekCap: 95, capOverride: 60 }, now)

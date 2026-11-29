@@ -22,8 +22,17 @@ const projects = { tally: { repo: "/repo/tally" } } as never
 const PR = "https://github.com/o/tally/pull/7"
 let prAt = "2999-01-01T00:00:00Z" // createdAt that `gh pr view <branch>` answers
 const fake = () => {
-  const calls: string[] = [], killed: number[] = []
-  return { calls, killed, d: { r: (c: string, a: string[], cwd?: string) => (calls.push(`${c} ${a.join(" ")}${cwd ? ` @${cwd}` : ""}`), { ok: true, out: a[1] === "view" ? prAt : "" }), kill: (g: number) => void killed.push(g), projects } }
+  const calls: string[] = [],
+    killed: number[] = []
+  return {
+    calls,
+    killed,
+    d: {
+      r: (c: string, a: string[], cwd?: string) => (calls.push(`${c} ${a.join(" ")}${cwd ? ` @${cwd}` : ""}`), { ok: true, out: a[1] === "view" ? prAt : "" }),
+      kill: (g: number) => void killed.push(g),
+      projects,
+    },
+  }
 }
 const mk = (title: string, patch: Record<string, string> = {}, onto?: string) => {
   const { id } = addTicket(db, { project: "tally", title })
@@ -38,14 +47,17 @@ test("cancel a running ticket: declined, only its own process groups get SIGTERM
   const id = mk("Build the thing", { note: `PR\n${PR}` })
   const other = mk("Another build")
   kvSet(`build:${id}`) // a build of it is running
-  kvSet(`pgid:${id}:4242`); kvSet(`pgid:${id}:4243`); kvSet(`pgid:${other}:5555`); kvSet("automerge:o/tally#7")
+  kvSet(`pgid:${id}:4242`)
+  kvSet(`pgid:${id}:4243`)
+  kvSet(`pgid:${other}:5555`)
+  kvSet("automerge:o/tally#7")
   const f = fake()
   assert.equal(cancelTicket(db, id, f.d), "Cancelled: Build the thing. Build stopped, worktree removed, PR closed.")
   assert.deepEqual(f.killed.sort(), [4242, 4243])
   assert.ok(f.calls.includes(`git worktree remove --force ${DATA}/wt/tally-${id} @/repo/tally`), f.calls.join("\n"))
   assert.ok(f.calls.includes(`gh pr close ${PR} --delete-branch @/repo/tally`), f.calls.join("\n"))
   assert.equal(getTicket(db, id)?.status, "declined")
-  assert.equal(getTicket(db, id)?.note, "cancelled by the owner")
+  assert.equal(getTicket(db, id)?.note, `PR\n${PR}\ncancelled by the owner`) // appended: the earlier note (a failure reason, the PR link) stays
   assert.equal(getTicket(db, other)?.status, "running")
   assert.ok(kvHas(`pgid:${other}:5555`) && !kvHas(`pgid:${id}:4242`) && !kvHas("automerge:o/tally#7") && kvHas(`cancel:${id}`))
   setTicket(db, id, { status: "failed" })
@@ -53,6 +65,12 @@ test("cancel a running ticket: declined, only its own process groups get SIGTERM
   db.prepare("DELETE FROM kv WHERE k=?").run(`build:${id}`) // build over: the owner can revive it later
   setTicket(db, id, { status: "ready" })
   assert.equal(getTicket(db, id)?.status, "ready")
+})
+
+test("cancel a failed ticket: the failure reason stays in the note", () => {
+  const id = mk("Push it", { status: "failed", note: "push to dobby/5: rejected (non-fast-forward)" })
+  cancelTicket(db, id, fake().d)
+  assert.equal(getTicket(db, id)?.note, "push to dobby/5: rejected (non-fast-forward)\ncancelled by the owner")
 })
 
 test("cancel a fix ticket: the PR it was fixing stays open", () => {
@@ -76,7 +94,10 @@ test("ship guard: a ticket cancelled mid-build pushes nothing", async () => {
   const { compileTicketGraph, thread, Command } = await import("../src/graphs/ticket.ts")
   const id = mk("Cancelled mid build", {}, "fix/none")
   cancelTicket(db, id, fake().d)
-  const out = await compileTicketGraph(db).invoke(new Command({ goto: "ship", update: { ticketId: id, branch: "dobby/x", wt: "/nope", ontoSha: "abc", verdict: { pass: true, reason: "ok" } } }), thread(id))
+  const out = await compileTicketGraph(db).invoke(
+    new Command({ goto: "ship", update: { ticketId: id, branch: "dobby/x", wt: "/nope", ontoSha: "abc", verdict: { pass: true, reason: "ok" } } }),
+    thread(id),
+  )
   assert.equal(out.outcome, "cancelled") // not "failed: push": the push was never tried
   assert.equal(getTicket(db, id)?.status, "declined")
 })
@@ -86,13 +107,22 @@ test("pushOnto leases on the sha; a branch deleted after prepare makes the push 
   const { run } = await import("../src/graphs/review.ts")
   const root = mkdtempSync(`${tmpdir()}/foreman-lease-`)
   const g = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" })
-  g(root, "init", "-q", "--bare", "-b", "main", "origin.git"); g(root, "clone", "-q", `${root}/origin.git`, "repo")
+  g(root, "init", "-q", "--bare", "-b", "main", "origin.git")
+  g(root, "clone", "-q", `${root}/origin.git`, "repo")
   const repo = `${root}/repo`
-  writeFileSync(`${repo}/a.txt`, "base\n"); g(repo, "add", "."); g(repo, "commit", "-qm", "base"); g(repo, "push", "-q", "origin", "HEAD:main")
-  g(repo, "checkout", "-qb", "fix/footer"); writeFileSync(`${repo}/a.txt`, "pr\n"); g(repo, "commit", "-qam", "pr"); g(repo, "push", "-q", "origin", "fix/footer"); g(repo, "checkout", "-q", "main")
+  writeFileSync(`${repo}/a.txt`, "base\n")
+  g(repo, "add", ".")
+  g(repo, "commit", "-qm", "base")
+  g(repo, "push", "-q", "origin", "HEAD:main")
+  g(repo, "checkout", "-qb", "fix/footer")
+  writeFileSync(`${repo}/a.txt`, "pr\n")
+  g(repo, "commit", "-qam", "pr")
+  g(repo, "push", "-q", "origin", "fix/footer")
+  g(repo, "checkout", "-q", "main")
   const sha = prepareOnto(run, repo, `${root}/wt`, "dobby/1", "fix/footer")
   assert.match(sha, /^[0-9a-f]{40}$/)
-  writeFileSync(`${root}/wt/a.txt`, "fixed\n"); g(`${root}/wt`, "commit", "-qam", "fix")
+  writeFileSync(`${root}/wt/a.txt`, "fixed\n")
+  g(`${root}/wt`, "commit", "-qam", "fix")
   const seen: string[][] = []
   const rec = (c: string, a: string[], cwd?: string) => (seen.push(a), run(c, a, cwd))
   g(root, "--git-dir", `${root}/origin.git`, "branch", "-D", "fix/footer") // the PR was closed: its branch is deleted

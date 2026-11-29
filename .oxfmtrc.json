@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "semi": false,
+  "singleQuote": false,
+  "printWidth": 200,
+  "ignorePatterns": [
+    "**/*.md",
+    "**/*.txt",
+    "assets/**",
+    "dashboard/dist",
+    "dist",
+    "docs/**",
+    "node_modules",
+    "package-lock.json",
+    "plugins/**",
+    "roles/**",
+    "skills/**",
+    "src/config.ts"
+  ]
+}

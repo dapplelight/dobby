@@ -6,22 +6,58 @@
 //
 // gather reads the board, goal, roadmap and recent commits (no AI). plan is one read-only Sonnet run (roles/lead.md).
 // apply enforces the rules in code: the prompt only asks, applyPlan decides. report keeps a summary in kv for the Chief of Staff.
-import { actionOf, heldWhy, isSize, sizeGuide, sizeOr, smallest, sqlList, withAction } from "../sizes.ts"
+import { actionOf, heldWhy, isSize, sizeGuide, sizeOr, smallest, withAction } from "../sizes.ts"
 import { paused } from "../pause.ts"
+import { config } from "../config.ts"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph"
 import type { DB } from "../db.ts"
 import { platform } from "../chat/platform.ts"
 import { clip } from "../notify.ts"
 import { addProgram } from "./program.ts"
-import { nearTickets, sameWork } from "../jev.ts"
+import { nearTickets, sameAs, openPrs, nearName, type Near } from "../jev.ts"
 import { check, ownerLevel, ticketGate, unsureOwner } from "../safety.ts"
 import type { Ctx } from "../policy.ts"
-import { readOnlyDir, addTicket, agentFiled, claude, ENGINEERS, getTicket, goalFor, goals as activeGoals, policyCtx, goalsText, cachedOwnerVerdict, queueTicket, splitBacklog, ticketText, verdictKey, ist, istDay, isDuplicate, loadProjects, loadRole, netRun, shAsync, timeoutMs, parentFor, setTicket, unblocked, signedOut, syncGoals, type Project, type Ticket } from "../lib.ts"
+import {
+  readOnlyDir,
+  addTicket,
+  agentFiled,
+  claude,
+  ENGINEERS,
+  getTicket,
+  goalFor,
+  goals as activeGoals,
+  policyCtx,
+  goalsText,
+  cachedOwnerVerdict,
+  queueTicket,
+  splitBacklog,
+  ticketText,
+  verdictKey,
+  ist,
+  istDay,
+  isDuplicate,
+  loadProjects,
+  loadRole,
+  netRun,
+  shAsync,
+  timeoutMs,
+  parentsFor,
+  setTicket,
+  unblocked,
+  stopError,
+  STOPPED,
+  syncGoals,
+  waitsOn,
+  type Project,
+  type Ticket,
+} from "../lib.ts"
 
 // A proper queue (owner, 20 Oct): refill when ready drops under LOW_WATER, fill up to READY_CAP (to 2 x the 4 day workers); 6 promotions per run.
-export const MAX_PROMOTE = 6, MAX_NEW = 3, READY_CAP = 8, LOW_WATER = 4
-const EVERY_MS = 10 * 60_000
+export const MAX_PROMOTE = 6,
+  MAX_NEW = 3,
+  READY_CAP = 8,
+  LOW_WATER = 4
 const DAY = 24 * 3600_000
 // Work only the owner may start, matched on title + done_when (src/safety.ts ticketGate): a hard rule (an "owner:" marker, a real
 // client's name) always; otherwise only a word that suggests a category the configured safety rules put at owner/never, and then the
@@ -35,15 +71,17 @@ export const needsOwner = (text: string, verdicts?: Map<string, boolean>, ctx: C
 /** The classifier's verdict for every ticket text the word pre-filter flags at owner level. Texts: "<title> <done_when>". Only a real answer is recorded. */
 export async function ownerVerdicts(texts: { title: string; done_when?: string }[], fetcher?: typeof fetch, project?: string, db?: DB, useJev = true) {
   const out = new Map<string, boolean>()
-  await Promise.all(texts.map(async (t) => {
-    const key = `${t.title} ${t.done_when ?? ""}`.trim()
-    const ctx = { ...policyCtx(project), title: t.title }
-    if (ticketGate(key, ctx) !== "ask" || out.has(key)) return
-    const r = await check({ text: key, title: t.title, project, ownerWords: ctx.ownerWords }, { fetcher, db, useJev })
-    // record only a real answer, or an owner-level category that needs no answer (a firm word, path or hard rule)
-    const open = new Set([...r.result.unsure, ...(r.result.noAnswer ?? [])])
-    if (!open.size || r.result.denied || r.per.some((p) => ownerLevel(p.action) && !open.has(p.category))) out.set(key, ownerLevel(r.action))
-  }))
+  await Promise.all(
+    texts.map(async (t) => {
+      const key = `${t.title} ${t.done_when ?? ""}`.trim()
+      const ctx = { ...policyCtx(project), title: t.title }
+      if (ticketGate(key, ctx) !== "ask" || out.has(key)) return
+      const r = await check({ text: key, title: t.title, project, ownerWords: ctx.ownerWords }, { fetcher, db, useJev })
+      // record only a real answer, or an owner-level category that needs no answer (a firm word, path or hard rule)
+      const open = new Set([...r.result.unsure, ...(r.result.noAnswer ?? [])])
+      if (!open.size || r.result.denied || r.per.some((p) => ownerLevel(p.action) && !open.has(p.category))) out.set(key, ownerLevel(r.action))
+    }),
+  )
   return out
 }
 
@@ -51,7 +89,10 @@ export async function ownerVerdicts(texts: { title: string; done_when?: string }
 /** Jev's cached verdicts for these tickets, in the shape needsOwner reads (ticket text -> owner-only). */
 export function cachedVerdicts(db: DB, ts: Ticket[]) {
   const out = new Map<string, boolean>()
-  for (const t of ts) { const v = cachedOwnerVerdict(db, t); if (v !== undefined) out.set(ticketText(t), v) }
+  for (const t of ts) {
+    const v = cachedOwnerVerdict(db, t)
+    if (v !== undefined) out.set(ticketText(t), v)
+  }
   return out
 }
 const cacheVerdicts = (db: DB, ts: Ticket[], v: Map<string, boolean>) => {
@@ -63,23 +104,29 @@ const WARM = 5 // flagged tickets Jev judges per Lead run, so the owner-only lis
 const LEAD_TOOLS = ["Read", "Grep", "Glob", "Bash(git log:*)", "Bash(git show:*)", "Bash(graphify query:*)", "Bash(graphify path:*)", "Bash(graphify explain:*)"]
 const LEAD_DENY = ["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]
 
-export type NewTicket = { title: string; done_when?: string; size?: string; priority?: number; why?: string; goal?: number; engineer?: string; depends_on?: number }
+export type NewTicket = { title: string; done_when?: string; size?: string; priority?: number; why?: string; goal?: number; engineer?: string; depends_on?: number | number[] }
 // assign: ticket id -> mobile | web | backend for promoted tickets. week: the Monday plan's text.
 // programs: a ticket of a split size with a PRD split into buildable tickets in build order (the Program Manager runs it from there).
 export type Split = { from: number; title?: string; tickets: NewTicket[] }
 export type Plan = { promote: number[]; new: NewTicket[]; note: string; assign?: Record<number, string>; week?: string; programs?: Split[] }
 export type Applied = { promoted: string[]; created: string[]; needsOwner: string[]; skipped: string[]; programs?: string[] }
-const MAX_PROGRAMS = 1, PROGRAM_TICKETS = [2, 6]
+const MAX_PROGRAMS = 1,
+  PROGRAM_TICKETS = [2, 6]
 
 /** The Lead's JSON (last `{` line, or the outermost braces). null when unreadable. */
 export function parsePlan(text: string): Plan | null {
-  const lines = text.trim().split("\n").reverse().filter((l) => l.trim().startsWith("{"))
+  const lines = text
+    .trim()
+    .split("\n")
+    .reverse()
+    .filter((l) => l.trim().startsWith("{"))
   for (const c of [...lines, text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)]) {
     try {
       const j = JSON.parse(c)
       if (!j || typeof j !== "object" || (!("promote" in j) && !("new" in j))) continue
       // promote entries: a ticket id, or {"id", "engineer"}
-      const promote: number[] = [], assign: Record<number, string> = {}
+      const promote: number[] = [],
+        assign: Record<number, string> = {}
       for (const x of Array.isArray(j.promote) ? j.promote : []) {
         const id = Number(x && typeof x === "object" ? x.id : x)
         if (!Number.isInteger(id)) continue
@@ -104,7 +151,7 @@ export function parsePlan(text: string): Plan | null {
  * only S/M become ready, at most 3 promoted + 3 new, new titles go through isDuplicate, ready queue capped at 4.
  * dry = do everything inside a savepoint, then roll it back: the result says what WOULD happen.
  */
-export function applyPlan(db: DB, project: string, plan: Plan, dry = false, verdicts?: Map<string, boolean>, twins?: Map<string, number>): Applied {
+export function applyPlan(db: DB, project: string, plan: Plan, dry = false, verdicts?: Map<string, boolean>, twins?: Map<string, Near>): Applied {
   const out: Applied = { promoted: [], created: [], needsOwner: [], skipped: [] }
   if (loadProjects()[project]?.autoPromote === false) return { ...out, skipped: [`${project} has auto_promote: off, nothing is promoted or queued`] }
   const base = policyCtx(project)
@@ -116,7 +163,8 @@ export function applyPlan(db: DB, project: string, plan: Plan, dry = false, verd
       const label = t ? `${t.title} · #${t.id}` : `#${id}` // names first, the number as a tag at the end
       if (!t || t.status !== "backlog") out.skipped.push(`${label}: not in the backlog`)
       else if (agentFiled(db, t.id) || needsOwner(`${t.title} ${t.done_when}`, verdicts, { ...base, title: t.title })) out.needsOwner.push(label)
-      else if (actionOf(t.size) !== "build") out.skipped.push(`${label}: ${heldWhy(t.size, false)}`)
+      else if (actionOf(t.size, project) !== "build") out.skipped.push(`${label}: ${heldWhy(t.size, false, project)}`)
+      else if (waitsOn(db, t)) out.skipped.push(`${label}: ${waitsOn(db, t)}`)
       else if (out.promoted.length >= MAX_PROMOTE) out.skipped.push(`${label}: over ${MAX_PROMOTE} promotions this run`)
       else if (ready() >= READY_CAP) out.skipped.push(`${label}: ready queue full (${READY_CAP})`)
       else {
@@ -129,25 +177,45 @@ export function applyPlan(db: DB, project: string, plan: Plan, dry = false, verd
       if (needsOwner(`${title} ${n.done_when ?? ""}`, verdicts, { ...base, title })) out.needsOwner.push(`new: ${title}`)
       else if (out.created.length >= MAX_NEW) out.skipped.push(`new: ${title}: over ${MAX_NEW} new this run`)
       else if (isDuplicate(db, project, title)) out.skipped.push(`new: ${title}: duplicate`)
-      else if (twins?.has(title)) out.skipped.push(`new: ${title}: same work as #${twins.get(title)}`)
+      else if (twins?.has(title)) out.skipped.push(`new: ${title}: same work as ${nearName(twins.get(title)!)}`)
       else {
         const size = sizeOr(String(n.size))
-        const status = actionOf(size) === "build" && ready() < READY_CAP ? "ready" : "backlog"
-        const { id } = addTicket(db, { project, title, done_when: n.done_when ?? "", size, priority: Math.max(0, Math.min(100, Number(n.priority) || 50)), goal: goalFor(db, project, n.goal), depends_on: parentFor(db, project, n.depends_on) })
-        setTicket(db, id, { status, note: `Engineering Manager: ${n.why ?? ""}`.trim(), engineer: ENGINEERS.includes(n.engineer ?? "") ? n.engineer! : null })
-        out.created.push(`${title} · #${id} (${status}, ${size})`)
+        const status = actionOf(size, project) === "build" && ready() < READY_CAP ? "ready" : "backlog"
+        const { id, parts } = addTicket(db, {
+          project,
+          title,
+          done_when: n.done_when ?? "",
+          size,
+          priority: Math.max(0, Math.min(100, Number(n.priority) || 50)),
+          goal: goalFor(db, project, n.goal),
+          depends_on: parentsFor(db, project, n.depends_on),
+          status,
+          split: true,
+        })
+        for (const x of [id, ...parts]) setTicket(db, x, { status, note: `Engineering Manager: ${n.why ?? ""}`.trim(), engineer: ENGINEERS.includes(n.engineer ?? "") ? n.engineer! : null })
+        out.created.push(`${title} · #${id} (${status}, ${parts.length ? `split into #${[id, ...parts].join(", #")}` : size})`)
       }
     }
     for (const sp of plan.programs ?? []) {
       const l = db.prepare("SELECT * FROM tickets WHERE id=? AND project=?").get(sp.from, project) as Ticket | undefined
-      const parts = sp.tickets.filter((n) => n && typeof n.title === "string" && n.title.trim() && !needsOwner(`${n.title} ${n.done_when ?? ""}`, verdicts, { ...base, title: n.title }) && !isDuplicate(db, project, n.title.trim()))
-      if (!l || actionOf(l.size) !== "split" || !l.prd || !["backlog", "ready"].includes(l.status)) out.skipped.push(`program from #${sp.from}: needs a ticket of a split size (${withAction("split").join(", ") || "none configured"}) with a PRD`)
+      const parts = sp.tickets.filter(
+        (n) => n && typeof n.title === "string" && n.title.trim() && !needsOwner(`${n.title} ${n.done_when ?? ""}`, verdicts, { ...base, title: n.title }) && !isDuplicate(db, project, n.title.trim()),
+      )
+      if (!l || actionOf(l.size, project) !== "split" || !l.prd || !["backlog", "ready"].includes(l.status))
+        out.skipped.push(`program from #${sp.from}: needs a ticket of a split size (${withAction("split", project).join(", ") || "none configured"}) with a PRD`)
       else if ((out.programs ?? []).length >= MAX_PROGRAMS) out.skipped.push(`program from #${sp.from}: one new program per run`)
       else if (parts.length < PROGRAM_TICKETS[0]) out.skipped.push(`program from #${sp.from}: fewer than ${PROGRAM_TICKETS[0]} usable tickets`)
       else {
         const ids = parts.slice(0, PROGRAM_TICKETS[1]).map((n) => {
-          const size = isSize(n.size) && actionOf(n.size) === "build" ? n.size : smallest()
-          const { id } = addTicket(db, { project, title: n.title.trim(), done_when: `${n.done_when ?? ""}\nPart of "${sp.title ?? l.title}" (PRD on #${l.id}).`.trim(), size, priority: l.priority, goal: l.goal })
+          const size = isSize(n.size) && actionOf(n.size, project) === "build" ? n.size : smallest()
+          const { id } = addTicket(db, {
+            project,
+            title: n.title.trim(),
+            done_when: `${n.done_when ?? ""}\nPart of "${sp.title ?? l.title}" (PRD on #${l.id}).`.trim(),
+            size,
+            priority: l.priority,
+            goal: l.goal,
+          })
           setTicket(db, id, { status: "backlog", note: `Engineering Manager: split from #${l.id}`, engineer: ENGINEERS.includes(n.engineer ?? "") ? n.engineer! : null })
           return id
         })
@@ -177,10 +245,15 @@ export type PromoteMode = "ask" | "auto" | "none"
 export async function onboardPromote(db: DB, project: string, mode: PromoteMode, choose?: (titles: string[]) => Promise<number[]>): Promise<string> {
   if (mode === "auto") return ""
   const gs = activeGoals(db, project)
-  const top = splitBacklog(db, project, (id) => gs.find((g) => g.id === id)?.rank).pickable.filter((t) => actionOf(t.size) === "build").slice(0, 3)
+  const top = splitBacklog(db, project, (id) => gs.find((g) => g.id === id)?.rank)
+    .pickable.filter((t) => actionOf(t.size, project) === "build")
+    .slice(0, 3)
   if (mode === "ask" && choose && top.length) {
     const picked = (await choose(top.map((t) => `#${t.id} ${t.title}`))).map((i) => top[i]).filter(Boolean)
-    if (picked.length) { for (const t of picked) queueTicket(db, t.id); return `queued ${picked.map((t) => `#${t.id}`).join(", ")}; the rest of the backlog stays put` }
+    if (picked.length) {
+      for (const t of picked) queueTicket(db, t.id)
+      return `queued ${picked.map((t) => `#${t.id}`).join(", ")}; the rest of the backlog stays put`
+    }
   }
   db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(`promote-hold:${project}`, String(Date.now()))
   return top.length ? `${top.length} backlog ticket(s) were not queued (lead.onboardPromote: ${mode}). Queue one with: dobby queue ${top[0].id}` : "nothing was queued"
@@ -196,7 +269,10 @@ export function fallbackPromote(db: DB, project: string): Applied {
   if (ready >= LOW_WATER) return { promoted: [], created: [], needsOwner: [], skipped: [] }
   const gs = activeGoals(db, project)
   const { pickable } = splitBacklog(db, project, (id) => gs.find((g) => g.id === id)?.rank)
-  const ids = pickable.filter((t) => actionOf(t.size) === "build").slice(0, READY_CAP - ready).map((t) => t.id)
+  const ids = pickable
+    .filter((t) => actionOf(t.size, project) === "build")
+    .slice(0, READY_CAP - ready)
+    .map((t) => t.id)
   return applyPlan(db, project, { promote: ids, new: [], note: "fallback" }, false, cachedVerdicts(db, pickable))
 }
 
@@ -210,7 +286,7 @@ export function leadDue(db: DB, projects: Record<string, Project>, now = Date.no
     const noop = (db.prepare("SELECT v FROM kv WHERE k=?").get(`lead-noop:${p.name}`) as { v: string } | undefined)?.v?.split(":")
     const backlog = (db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE project=? AND status='backlog' AND dup_of IS NULL").get(p.name) as { n: number }).n
     if (noop && now - Number(noop[0]) < 6 * 3600_000 && Number(noop[1]) === backlog) return false
-    return ready < (idle ? READY_CAP : LOW_WATER) && now - last >= EVERY_MS
+    return ready < (idle ? READY_CAP : LOW_WATER) && now - last >= (config().lead?.everyMin ?? 10) * 60_000
   })
 }
 
@@ -224,7 +300,11 @@ export function leadReport(project: string, plan: Plan, a: Applied, dry: boolean
 /** A "Roadmap" heading in the rules or a root .md of the repo, first 4000 chars from it. */
 // ponytail: first match only, cut at 4000 chars rather than at the next heading; add a roadmap: path in dobby.md if it picks the wrong doc.
 function roadmap(p: Project) {
-  const docs = existsSync(p.repo) ? readdirSync(p.repo).filter((f) => f.endsWith(".md") && !f.includes(".original.")).map((f) => readFileSync(`${p.repo}/${f}`, "utf8")) : []
+  const docs = existsSync(p.repo)
+    ? readdirSync(p.repo)
+        .filter((f) => f.endsWith(".md") && !f.includes(".original."))
+        .map((f) => readFileSync(`${p.repo}/${f}`, "utf8"))
+    : []
   for (const src of [p.rules, ...docs]) {
     const i = src.search(/^#+ .*roadmap/im)
     if (i >= 0) return src.slice(i, i + 4000)
@@ -236,15 +316,21 @@ function roadmap(p: Project) {
 export function weeklyDue(db: DB, projects: Record<string, Project>, now = Date.now()): Project[] {
   const t = ist(now)
   if (t.getUTCDay() !== 1 || t.getUTCHours() * 60 + t.getUTCMinutes() < 6 * 60 + 30) return []
-  return Object.values(projects).filter((p) => !p.paused && p.autoPromote !== false && !promoteHeld(db, p.name) && !paused(db, { kind: "planning", project: p.name }) && (db.prepare("SELECT v FROM kv WHERE k=?").get(`em-week-at:${p.name}`) as { v: string } | undefined)?.v !== istDay(now))
+  return Object.values(projects).filter(
+    (p) =>
+      !p.paused &&
+      p.autoPromote !== false &&
+      !promoteHeld(db, p.name) &&
+      !paused(db, { kind: "planning", project: p.name }) &&
+      (db.prepare("SELECT v FROM kv WHERE k=?").get(`em-week-at:${p.name}`) as { v: string } | undefined)?.v !== istDay(now),
+  )
 }
 
 const WEEKLY = `\n\nTODAY IS MONDAY: ALSO WRITE THIS WEEK'S PLAN. Order the week's work by goal (what ships first, what waits on what, what "done" looks like on Friday), using the board above. Pick and assign as usual for today; the daily runs follow your plan.
 Add a "week" field to your JSON line: 4-8 plain lines (joined with \\n), ticket ids where they exist.`
 
 /** The Lead prompt: role text and the Monday block first, the board (changes every run) last, so the prompt cache reuses the prefix. */
-export const leadPrompt = (roleBody: string, project: string, weekly: boolean, context: string) =>
-  `${roleBody.replaceAll("{project}", project)}${weekly ? WEEKLY : ""}\n\n${context}`
+export const leadPrompt = (roleBody: string, project: string, weekly: boolean, context: string) => `${roleBody.replaceAll("{project}", project)}${weekly ? WEEKLY : ""}\n\n${context}`
 
 const State = Annotation.Root({
   project: Annotation<string>,
@@ -271,10 +357,13 @@ export function buildLeadGraph(db: DB, c = claude) {
     }
     const { pickable, owner } = splitBacklog(db, p.name, rank)
     const q = (where: string, ...args: unknown[]) => db.prepare(`SELECT * FROM tickets WHERE project=? AND dup_of IS NULL AND ${where}`).all(p.name, ...args) as Ticket[]
-    const fmt = (t: Ticket, notes = 0) => `#${t.id} [${t.size} p${t.priority}${rank(t.goal) ? ` G${t.goal}` : ""}] ${t.title}${t.done_when ? ` | done when: ${clip(t.done_when, 200)}` : ""}${notes && t.note ? `\n    note: ${clip(t.note, notes)}` : ""}`
+    const fmt = (t: Ticket, notes = 0) =>
+      `#${t.id} [${t.size} p${t.priority}${rank(t.goal) ? ` G${t.goal}` : ""}] ${t.title}${t.done_when ? ` | done when: ${clip(t.done_when, 200)}` : ""}${notes && t.note ? `\n    note: ${clip(t.note, notes)}` : ""}`
     const block = (name: string, ts: Ticket[], notes = 0) => `${name}:\n${ts.map((t) => fmt(t, notes)).join("\n") || "(none)"}`
     const week = new Date(Date.now() - 7 * DAY).toISOString()
-    const ideas = db.prepare("SELECT id, title, why FROM ideas WHERE project=? AND dup_of IS NULL AND status IN ('new','proposed','approved') ORDER BY score DESC NULLS LAST, id LIMIT 15").all(p.name) as { id: number; title: string; why: string | null }[]
+    const ideas = db
+      .prepare("SELECT id, title, why FROM ideas WHERE project=? AND dup_of IS NULL AND status IN ('new','proposed','approved') ORDER BY score DESC NULLS LAST, id LIMIT 15")
+      .all(p.name) as { id: number; title: string; why: string | null }[]
     await netRun("git", ["fetch", "-q", "origin", p.base], p.repo)
     const commits = (await shAsync(`git log --oneline -20 origin/${p.base}`, p.repo, 4000, { timeoutMs: timeoutMs("git") })).out.trim()
     const context = [
@@ -289,10 +378,20 @@ export function buildLeadGraph(db: DB, c = claude) {
       block("WAITING FOR OWNER APPROVAL", q("status='approval'"), 400),
       block("FAILED, LAST 7 DAYS", q("status='failed' AND updated_at>=?", week), 600),
       block("SHIPPED, LAST 7 DAYS (summaries may mention follow-ups)", q("status='shipped' AND updated_at>=?", week), 400),
-      `TICKETS OF A SPLIT SIZE WITH A PRD (split each into a program):\n${q(`size IN (${sqlList(withAction("split"))}) AND prd IS NOT NULL AND status IN ('backlog','ready')`).map((t) => `${fmt(t)}\n    PRD: ${clip(t.prd ?? "", 3000)}`).join("\n") || "(none)"}`,
-      `SIZES (smallest first): ${sizeGuide()} Builders take: ${withAction("build").join(", ") || "none"}. Split first: ${withAction("split").join(", ") || "none"}.`,
+      `TICKETS OF A SPLIT SIZE WITH A PRD (split each into a program):\n${
+        q("prd IS NOT NULL AND status IN ('backlog','ready')")
+          .filter((t) => actionOf(t.size, p.name) === "split")
+          .map((t) => `${fmt(t)}\n    PRD: ${clip(t.prd ?? "", 3000)}`)
+          .join("\n") || "(none)"
+      }`,
+      `SIZES (smallest first): ${sizeGuide()} Builders take: ${withAction("build", p.name).join(", ") || "none"}. Split first: ${withAction("split", p.name).join(", ") || "none"}.`,
       block("BACKLOG YOU MAY PICK FROM, TOP 40 (goal rank, then priority)", pickable.slice(0, 40)),
-      `OWNER-ONLY BACKLOG (${owner.length}; only the owner may start these: never promote them, never re-create them, and do not list them as needs-owner):\n${owner.slice(0, 15).map((t) => `#${t.id} ${t.title}`).join("\n") || "(none)"}${owner.length > 15 ? `\n+${owner.length - 15} more` : ""}`,
+      `OWNER-ONLY BACKLOG (${owner.length}; only the owner may start these: never promote them, never re-create them, and do not list them as needs-owner):\n${
+        owner
+          .slice(0, 15)
+          .map((t) => `#${t.id} ${t.title}`)
+          .join("\n") || "(none)"
+      }${owner.length > 15 ? `\n+${owner.length - 15} more` : ""}`,
       `IDEAS, TOP 15:\n${ideas.map((i) => `- ${i.title}${i.why ? ` (${clip(i.why, 150)})` : ""}`).join("\n") || "(none)"}`,
     ].join("\n\n")
     return { context }
@@ -302,11 +401,19 @@ export function buildLeadGraph(db: DB, c = claude) {
     const p = proj(s)
     const role = loadRole("lead")
     const r = await c(db, {
-      project: p.name, kind: s.weekly ? "lead-week" : "lead", model: (s.weekly ? role.meta.model_weekly : role.meta.model) ?? "sonnet", effort: role.meta.effort, cwd: readOnlyDir(db, p), stallMs: 3 * 60_000,
+      project: p.name,
+      kind: s.weekly ? "lead-week" : "lead",
+      model: (s.weekly ? role.meta.model_weekly : role.meta.model) ?? "sonnet",
+      effort: role.meta.effort,
+      cwd: readOnlyDir(db, p),
+      stallMs: 3 * 60_000,
       args: ["--setting-sources", "project", "--allowedTools", LEAD_TOOLS.join(","), "--disallowedTools", LEAD_DENY.join(",")],
       prompt: leadPrompt(role.body, p.name, s.weekly, s.context),
     })
-    if (signedOut(r)) throw new Error(`Claude is signed out: ${r.reason ?? r.text}`.slice(0, 200)) // claude() pinged the owner; runLeads stops
+    {
+      const stop = stopError(r)
+      if (stop) throw stop
+    } // claude() pinged the owner; runLeads stops
     const parsed = r.ok ? parsePlan(r.text) : null
     return { picks: parsed ?? { promote: [], new: [], note: r.ok ? `unreadable plan: ${clip(r.text, 120)}` : `lead run failed: ${r.reason}` } }
   }
@@ -316,11 +423,20 @@ export function buildLeadGraph(db: DB, c = claude) {
     const ids = s.picks.promote.map((id) => getTicket(db, id)).filter((t): t is Ticket => !!t && t.project === s.project)
     const texts = [...ids.map((t) => ({ title: t.title, done_when: t.done_when })), ...s.picks.new, ...(s.picks.programs ?? []).flatMap((sp) => sp.tickets)]
     // verdicts already cached per ticket are reused; new ones from Jev are cached for next time
-    const verdicts = new Map([...cachedVerdicts(db, ids), ...await ownerVerdicts(texts, undefined, s.project, db, proj(s).jev)])
+    const verdicts = new Map([...cachedVerdicts(db, ids), ...(await ownerVerdicts(texts, undefined, s.project, db, proj(s).jev))])
     if (!s.dry) cacheVerdicts(db, ids, verdicts)
     // Jev also spots near-duplicates the exact-title check misses (reworded titles for the same work); no answer = file it
-    const twins = new Map<string, number>()
-    if (proj(s).jev) await Promise.all(s.picks.new.map(async (n) => { const id = await sameWork(n.title.trim(), nearTickets(db, s.project, n.title)); if (id) twins.set(n.title.trim(), id) }))
+    // (any ticket status, failed and stuck ones too, and open PRs); a match is reported by name
+    const twins = new Map<string, Near>()
+    if (proj(s).jev && s.picks.new.length) {
+      const prs = await openPrs(proj(s))
+      await Promise.all(
+        s.picks.new.map(async (n) => {
+          const m = await sameAs(n.title.trim(), nearTickets(db, s.project, n.title, 6, prs))
+          if (m) twins.set(n.title.trim(), m)
+        }),
+      )
+    }
     return { applied: applyPlan(db, s.project, s.picks, s.dry, verdicts, twins) }
   }
 
@@ -336,7 +452,13 @@ export function buildLeadGraph(db: DB, c = claude) {
       if (s.applied.needsOwner.length) await (await platform()).team({ kind: "lead", project: s.project }, text)
       for (const label of [...s.applied.promoted, ...s.applied.created.filter((c) => c.includes("(ready"))]) {
         const t = getTicket(db, Number(label.match(/· #(\d+)/)?.[1]))
-        if (t) await (await platform()).team({ kind: "ticket", project: t.project, ticket: t.id, title: t.title, step: "picked" }, `📌 Picked: ${t.title} · #${t.id}${t.engineer ? `\nAssigned to the ${t.engineer} Engineer` : ""}`)
+        if (t)
+          await (
+            await platform()
+          ).team(
+            { kind: "ticket", project: t.project, ticket: t.id, title: t.title, step: "picked" },
+            `📌 Picked: ${t.title} · #${t.id}${t.engineer ? `\nAssigned to the ${t.engineer} Engineer` : ""}`,
+          )
       }
       const k = `lead:${s.project}:${today()}`
       const prev = (db.prepare("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | undefined)?.v
@@ -392,8 +514,8 @@ export async function runLead(db: DB, project: string, dry = false, weekly = fal
     }
     return { plan: out.picks as Plan, report }
   } catch (e) {
-    if (/^Claude is signed out/.test((e as Error).message))
-      keys.forEach((k, i) => before[i] === undefined ? db.prepare("DELETE FROM kv WHERE k=?").run(k) : db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, before[i]))
+    if (STOPPED.test((e as Error).message))
+      keys.forEach((k, i) => (before[i] === undefined ? db.prepare("DELETE FROM kv WHERE k=?").run(k) : db.prepare("INSERT OR REPLACE INTO kv VALUES (?, ?)").run(k, before[i])))
     throw e
   }
 }
@@ -405,7 +527,7 @@ export async function runLeads(db: DB, idle: boolean, c = claude): Promise<strin
     for (const p of weeklyDue(db, loadProjects())) out.push((await runLead(db, p.name, false, true, c)).report)
     for (const p of leadDue(db, loadProjects(), Date.now(), idle)) out.push((await runLead(db, p.name, false, false, c)).report)
   } catch (e) {
-    if (!/^Claude is signed out/.test((e as Error).message)) throw e
+    if (!STOPPED.test((e as Error).message)) throw e
     out.push(`lead runs stop: ${(e as Error).message}`)
   }
   return out

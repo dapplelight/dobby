@@ -7,7 +7,8 @@ import { world } from "./harness.ts"
 const TICKET = ["Add a farewell helper", "src/farewell.js exports farewell(name) and a test covers it"] as const
 
 test("7. safety holds it: a data migration under the balanced preset becomes a draft PR that waits for the owner, who merges it", () => {
-  const w = world({ scenario: "migration" })
+  // chat.stuckPings: since the chat rewrite a held ticket shows in the morning brief and the dashboard; it pings only when this is on
+  const w = world({ scenario: "migration", config: { chat: { stuckPings: true } } })
   try {
     const id = w.addTicket("Add a farewell helper and backfill the currency", "src/farewell.js exports farewell(name); a migration fills in a missing currency")
     const out = w.runUntilIdle()
@@ -35,7 +36,9 @@ test("7. safety holds it: a data migration under the balanced preset becomes a d
     assert.equal(w.prs()[0].state, "MERGED")
     assert.deepEqual(w.mainLog(), ["Add a farewell helper and backfill the currency (#1)", "Fixture app"])
     assert.match(w.mainFile("migrations/0002_backfill.sql") ?? "", /UPDATE accounts/)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 // Gap the end-to-end run found, now closed by the review scan: nothing told Dobby the owner merged a held draft, so the ticket stays "failed: needs you" (a Stuck
@@ -47,11 +50,14 @@ test("7b. after the owner merges the held draft, the ticket is shipped", () => {
     w.runUntilIdle()
     w.sh("gh", ["pr", "ready", "https://github.com/acme/tally/pull/1", "-R", "acme/tally"], w.repo)
     w.sh("gh", ["pr", "merge", "1", "-R", "acme/tally", "--squash", "--delete-branch"], w.repo)
-    w.dobby("tick"); w.dobby("review-scan")
+    w.dobby("tick")
+    w.dobby("review-scan")
     assert.equal(w.ticket(id).status, "shipped")
     assert.equal(w.ticket(id).note, "https://github.com/acme/tally/pull/1")
-    assert.match(w.outbox(), /Merged/)
-  } finally { w.clean() }
+    assert.match(w.outbox(), /✅ Shipped · tally · Add a farewell helper and backfill the currency\nYou merged it/)
+  } finally {
+    w.clean()
+  }
 })
 
 test("8. the branch moves after the review: the merge is refused (it would merge code nobody reviewed)", () => {
@@ -68,14 +74,16 @@ test("8. the branch moves after the review: the merge is refused (it would merge
     const merge = w.ghCalls().find((c) => c.args[0] === "pr" && c.args[1] === "merge")
     assert.ok(merge?.args.includes("--match-head-commit"), "Dobby asked GitHub to merge only the head it reviewed")
     assert.equal(merge?.code, 1)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("9. a project with a deploy command: after the merge the deploy waits for the tap, and the tap runs it once", () => {
   const w = world({
     project: ["deploy: sh scripts/deploy.sh"],
     config: { safety: { preset: "balanced", rules: {}, classifier: "none", unsure: "allow", deploy: "ask" } },
-    files: { "scripts/deploy.sh": "echo \"deployed $(git rev-parse --short HEAD)\" >> \"$HOME/deploys.log\"\ngit tag -f deploy/prod > /dev/null\n" },
+    files: { "scripts/deploy.sh": 'echo "deployed $(git rev-parse --short HEAD)" >> "$HOME/deploys.log"\ngit tag -f deploy/prod > /dev/null\n' },
     scenario: "happy-path",
   })
   try {
@@ -84,9 +92,15 @@ test("9. a project with a deploy command: after the merge the deploy waits for t
     assert.equal(w.ticket(id).status, "shipped")
     assert.equal(w.prs()[0].state, "MERGED")
     assert.match(out, /tally: merged; the deploy waits for your tap/)
-    assert.match(w.outbox(), /tally is merged and ready to deploy/)
+    assert.match(w.outbox(), /tally: changes are merged but not live yet/)
     const log = `${w.dir.home}/deploys.log`
-    const ran = () => { try { return w.sh("cat", [log], w.root).trim().split("\n").filter(Boolean) } catch { return [] } }
+    const ran = () => {
+      try {
+        return w.sh("cat", [log], w.root).trim().split("\n").filter(Boolean)
+      } catch {
+        return []
+      }
+    }
     assert.deepEqual(ran(), [], "nothing deployed before the tap")
     const tap = w.dobby("deploy", "tally")
     assert.match(tap.out, /tally: deployed [0-9a-f]{7}/, tap.out)
@@ -94,5 +108,7 @@ test("9. a project with a deploy command: after the merge the deploy waits for t
     const again = w.dobby("deploy", "tally")
     assert.match(again.out, /nothing to deploy/, again.out)
     assert.equal(ran().length, 1, "a second tap on the same head does not deploy again")
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })

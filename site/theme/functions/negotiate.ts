@@ -7,7 +7,10 @@ type Fetcher = { fetch(req: Request | string): Promise<Response> }
 export function wantsMarkdown(accept: string | null): boolean {
   const q = (type: string) => {
     for (const part of (accept ?? "").split(",")) {
-      const [t, ...params] = part.trim().split(";").map((s) => s.trim())
+      const [t, ...params] = part
+        .trim()
+        .split(";")
+        .map((s) => s.trim())
       if (t.toLowerCase() !== type) continue
       const v = params.find((p) => p.startsWith("q="))
       return v ? Number(v.slice(2)) || 0 : 1

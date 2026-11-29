@@ -1,0 +1,32 @@
+<!-- @dsCard group="Components" -->
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dobby · Inputs and search</title>
+    <link rel="stylesheet" href="dobby.css" />
+  </head>
+  <body>
+    <h1 class="card-title">Inputs and search</h1>
+    <p class="card-sub">One field style for text, numbers, selects and long text. The focus ring is the single green outline.</p>
+    <div class="stack" style="max-width: 28rem">
+      <label class="label">Title<input class="field" value="Fix the footer spacing on phones" /></label
+      ><label style="position: relative; display: block"
+        ><input class="field" type="search" placeholder="Search titles" style="padding-left: 2.25rem" /><svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="var(--text-muted)"
+          stroke-width="2"
+          style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%)"
+        >
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" /></svg></label
+      ><label class="label">Done when<textarea class="field" placeholder="What has to be true when this is finished"></textarea></label
+      ><label class="label">Title<input class="field" aria-invalid="true" value="" /></label>
+      <p class="broken t-meta" style="margin: -8px 0 0">Give the ticket a title.</p>
+    </div>
+  </body>
+</html>

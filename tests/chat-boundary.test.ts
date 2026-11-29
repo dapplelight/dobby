@@ -5,5 +5,8 @@ import { execFileSync } from "node:child_process"
 
 test("only src/chat imports discord.ts", () => {
   const hits = execFileSync("git", ["grep", "-n", "-E", "discord\\.ts[\"']", "--", "src"], { encoding: "utf8" }).split("\n").filter(Boolean)
-  assert.deepEqual(hits.filter((l) => !l.startsWith("src/chat/")), [])
+  assert.deepEqual(
+    hits.filter((l) => !l.startsWith("src/chat/")),
+    [],
+  )
 })

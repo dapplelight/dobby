@@ -1,4 +1,5 @@
 ---
+skills: diagnosing-bugs
 name: engineer-backend
 title: Engineer (backend)
 effort: high

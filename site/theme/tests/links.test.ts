@@ -11,8 +11,7 @@ test("slugOf", () => {
 
 test("rewriteLinks maps links inside the folder, leaves the rest", () => {
   const md = "[a](billing.md#which-one) [b](../README.md) [c](https://x.test/a.md) [d](#top) [e](guides/x.md)"
-  assert.equal(rewriteLinks(md, "/r/docs/manual/start.md", "/r/docs/manual", "docs", "page"),
-    "[a](/docs/billing/#which-one) [b](../README.md) [c](https://x.test/a.md) [d](#top) [e](/docs/guides/x/)")
+  assert.equal(rewriteLinks(md, "/r/docs/manual/start.md", "/r/docs/manual", "docs", "page"), "[a](/docs/billing/#which-one) [b](../README.md) [c](https://x.test/a.md) [d](#top) [e](/docs/guides/x/)")
   assert.equal(rewriteLinks("[a](manual/billing.md)", "/r/docs/llms.txt", "/r/docs/manual", "docs", "md"), "[a](/docs/billing.md)")
 })
 

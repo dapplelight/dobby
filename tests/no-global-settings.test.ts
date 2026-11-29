@@ -16,15 +16,22 @@ process.env.DOBBY_DIR = `${dir}/data`
 process.env.DOBBY_SECRETS = `${dir}/secrets.env`
 process.env.DOBBY_BUILDER_SANDBOX = "off"
 writeFileSync(process.env.DOBBY_SECRETS, "")
-writeFileSync(`${dir}/claude`, `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/claude-args"\ncat > /dev/null\necho '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s1","num_turns":1,"total_cost_usd":0}'\n`)
+writeFileSync(
+  `${dir}/claude`,
+  `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/claude-args"\ncat > /dev/null\necho '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s1","num_turns":1,"total_cost_usd":0}'\n`,
+)
 chmodSync(`${dir}/claude`, 0o755)
 process.env.PATH = `${dir}:${process.env.PATH}`
 
 /** Every file under a folder with its size and modified time: any write shows up. */
-const snapshot = (root: string): string[] => readdirSync(root, { recursive: true }).map(String).sort().map((f) => {
-  const s = statSync(join(root, f))
-  return `${f} ${s.size} ${s.mtimeMs}`
-})
+const snapshot = (root: string): string[] =>
+  readdirSync(root, { recursive: true })
+    .map(String)
+    .sort()
+    .map((f) => {
+      const s = statSync(join(root, f))
+      return `${f} ${s.size} ${s.mtimeMs}`
+    })
 
 test("a run leaves ~/.claude unchanged and brings its own hooks, guard and skills", async () => {
   const before = snapshot(`${home}/.claude`)

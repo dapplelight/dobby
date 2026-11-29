@@ -15,48 +15,114 @@ const { readLimits } = await import("../src/usage.ts")
 const { pipelineWatch } = await import("../src/health.ts")
 const { config, setConfig } = await import("../src/config.ts")
 
-const cliJson = (extra: Record<string, unknown> = {}) => JSON.stringify({ windows: [{ key: "five_hour", percentUsed: 40, msToReset: 3600_000 }, { key: "seven_day", percentUsed: 60, msToReset: 4 * 86_400_000 }], ...extra })
+const cliJson = (extra: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    windows: [
+      { key: "five_hour", percentUsed: 40, msToReset: 3600_000 },
+      { key: "seven_day", percentUsed: 60, msToReset: 4 * 86_400_000 },
+    ],
+    ...extra,
+  })
 const quiet = (() => {}) as typeof L.fixed
 
-test("a stale reading that cannot be refreshed is no reading: pacing falls back instead of using it", () => {
+test("a stale reading that cannot be refreshed paces on an estimate; pacing.stale cap falls back to the daily cap", () => {
   const db = open(":memory:")
-  assert.equal(L.readUsage(db, () => cliJson({ snapshotAgeMs: 31 * 60_000 }), Date.now(), quiet, () => false, () => false), null)
-  assert.notEqual(L.readUsage(db, () => cliJson({ snapshotAgeMs: 5 * 60_000 }), Date.now(), quiet, () => false, () => false), null)
+  assert.ok(
+    L.readUsage(
+      db,
+      () => cliJson({ snapshotAgeMs: 31 * 60_000 }),
+      Date.now(),
+      quiet,
+      () => false,
+      () => false,
+    )!.estimatedFrom! > 0,
+  )
+  assert.equal(
+    L.readUsage(
+      db,
+      () => cliJson({ snapshotAgeMs: 5 * 60_000 }),
+      Date.now(),
+      quiet,
+      () => false,
+      () => false,
+    )!.estimatedFrom,
+    undefined,
+  )
+  const before = config()
+  setConfig({ ...before, pacing: { ...before.pacing, stale: "cap" } })
+  try {
+    assert.equal(
+      L.readUsage(
+        open(":memory:"),
+        () => cliJson({ snapshotAgeMs: 31 * 60_000 }),
+        Date.now(),
+        quiet,
+        () => false,
+        () => false,
+      ),
+      null,
+    )
+  } finally {
+    setConfig(before)
+  }
 })
 
 test("budget: builds already running count against the week cap", () => {
   const u = { fiveUsed: 10, weekUsed: 94, weekMsToReset: 86_400_000, fiveMsToReset: 3600_000 }
   assert.equal(L.budgetAllows(u, 12, undefined, undefined, 95, 0).ok, true)
   assert.equal(L.budgetAllows(u, 12, undefined, undefined, 95, 2).ok, false)
-  const rel = L.reserveBuild(), rel2 = L.reserveBuild()
+  const rel = L.reserveBuild(),
+    rel2 = L.reserveBuild()
   assert.equal(L.budgetAllows(u, 12, undefined, undefined, 95).ok, false) // module count: 2 running
-  rel(); rel(); rel2()
+  rel()
+  rel()
+  rel2()
   assert.equal(L.budgetAllows(u, 12, undefined, undefined, 95).ok, true, "released once each, even when released twice")
 })
 
 test("usage sampler resolves the bundled reader when paths.usageCli is empty", () => {
   setConfig({ ...config(), paths: { ...config().paths, usageCli: "" } })
   let used = ""
-  readLimits(((_c: string, a: string[]) => (used = a[0], { stdout: "" })) as never)
+  readLimits(((_c: string, a: string[]) => ((used = a[0]), { stdout: "" })) as never)
   assert.match(used, /cli\.js$/)
   setConfig(undefined)
 })
 
 test("jobs install refuses beside the service or a running dobby start; the dashboard alone is fine", () => {
   const home = mkdtempSync(`${tmpdir()}/foreman-pj-home-`)
-  mkdirSync(`${home}/Library/LaunchAgents`, { recursive: true }); writeFileSync(`${home}/Library/LaunchAgents/com.dobby.service.plist`, "x")
-  mkdirSync(`${home}/.config/systemd/user`, { recursive: true }); writeFileSync(`${home}/.config/systemd/user/dobby.service`, "x") // this install's service
+  mkdirSync(`${home}/Library/LaunchAgents`, { recursive: true })
+  writeFileSync(`${home}/Library/LaunchAgents/com.dobby.service.plist`, "x")
+  mkdirSync(`${home}/.config/systemd/user`, { recursive: true })
+  writeFileSync(`${home}/.config/systemd/user/dobby.service`, "x") // this install's service
   const seen: string[] = []
   const run = (c: string, a: string[]) => (seen.push(`${c} ${a.join(" ")}`), { ok: a.includes("gui/501/com.dobby.service"), out: "" })
   const rows = installJobs({ bin: "/b", home, uid: 501, os: "darwin", run, log: () => {} })
-  assert.equal(rows.every((r) => !r.ok && /service/.test(r.detail)), true)
-  assert.equal(seen.some((s) => s.includes("bootstrap")), false, "nothing was loaded")
+  assert.equal(
+    rows.every((r) => !r.ok && /service/.test(r.detail)),
+    true,
+  )
+  assert.equal(
+    seen.some((s) => s.includes("bootstrap")),
+    false,
+    "nothing was loaded",
+  )
   const lin = installJobs({ bin: "/b", home, uid: 1000, os: "linux", run: (_c, a) => ({ ok: a.includes("dobby.service"), out: "" }), log: () => {} })
-  assert.equal(lin.every((r) => !r.ok && /dobby\.service/.test(r.detail)), true)
+  assert.equal(
+    lin.every((r) => !r.ok && /dobby\.service/.test(r.detail)),
+    true,
+  )
   const pid = installJobs({ bin: "/b", home, uid: 501, os: "darwin", run: () => ({ ok: false, out: "" }), startPid: 4242, log: () => {} })
   assert.match(pid[0].detail, /dobby start is running \(pid 4242\)/)
   const booted: string[] = []
-  const dash = installJobs({ bin: "/b", home, uid: 501, os: "darwin", run: (c, a) => (booted.push(`${c} ${a[0]}`), { ok: !a.includes("gui/501/com.dobby.service"), out: "" }), only: ["dashboard"], log: () => {} })
+  const dash = installJobs({
+    bin: "/b",
+    home,
+    uid: 501,
+    os: "darwin",
+    run: (c, a) => (booted.push(`${c} ${a[0]}`), { ok: !a.includes("gui/501/com.dobby.service"), out: "" }),
+    only: ["dashboard"],
+    log: () => {},
+  })
   assert.ok(booted.includes("launchctl bootstrap"))
   assert.equal(dash.length, 1)
 })
@@ -64,10 +130,12 @@ test("jobs install refuses beside the service or a running dobby start; the dash
 test("uninstallService removes com.dobby.service (injected runner, temp home)", () => {
   const home = mkdtempSync(`${tmpdir()}/foreman-pj-home-`)
   const file = `${home}/Library/LaunchAgents/com.dobby.service.plist`
-  mkdirSync(`${home}/Library/LaunchAgents`, { recursive: true }); writeFileSync(file, "x")
+  mkdirSync(`${home}/Library/LaunchAgents`, { recursive: true })
+  writeFileSync(file, "x")
   const calls: string[] = []
   const run = (c: string, a: string[]) => (calls.push(`${c} ${a.join(" ")}`), { ok: true, out: "" })
-  const was = process.env.DOBBY_DIR; delete process.env.DOBBY_DIR // the file records the default data dir
+  const was = process.env.DOBBY_DIR
+  delete process.env.DOBBY_DIR // the file records the default data dir
   assert.equal(uninstallService({ bin: "/b", home, uid: 501, os: "darwin", run, dry: true }).length, 1)
   assert.equal(existsSync(file), true, "dry run keeps it")
   assert.deepEqual(uninstallService({ bin: "/b", home, uid: 501, os: "darwin", run }), ["removed com.dobby.service"])

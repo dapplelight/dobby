@@ -37,11 +37,11 @@ test("brief: first line is the one action, or says nothing is needed", () => {
   const id = addTicket(db, { project: "tally", title: "Add dark mode: toggle" }).id
   setTicket(db, id, { status: "approval" })
   const b = briefMarkdown(buildBrief(db, gather(db, projects, usage)))
-  assert.match(b.split("\n")[1], /^\*\*Do first:\*\* tally · Add dark mode, waiting for your merge$/)
+  assert.match(b.split("\n")[1], /^\*\*Do first:\*\* tally · Add dark mode: toggle, waiting for your merge$/)
   assert.ok(!/#\d/.test(b) && !/buttons below/.test(b), b)
 })
 
-test("send: one budget line, usage detail to #system-status once a day, outbox read back", async () => {
+test("send: one budget line, usage detail once a day (Chief of Staff, #daily-update by default), outbox read back", async () => {
   const db = open(":memory:")
   const sent: { text: string; kind: string }[] = []
   const fake = (async (text: string, _f: unknown, _b: unknown, e: { kind: string }) => (sent.push({ text, kind: e.kind }), true)) as any
@@ -52,28 +52,59 @@ test("send: one budget line, usage detail to #system-status once a day, outbox r
   assert.match(brief.text, /### Not posted\n- Build paused\n- Review needs you\n/)
   assert.match(brief.text, /### Budget\nWeek 40%.* · 5-hour 12%/)
   assert.ok(!brief.text.includes("$") && !/cache/i.test(brief.text))
-  assert.equal(sent.filter((m) => m.kind === "health").length, 1)
+  assert.equal(sent.filter((m) => m.text.startsWith("📊 Usage") && m.kind === "brief").length, 1) // discord.routes.usage default "daily"
   assert.equal(readFileSync(`${dir}/outbox.log`, "utf8"), "") // cleared
   assert.ok(db.prepare("SELECT 1 FROM kv WHERE k=?").get(`brief:sent:${istDay()}`))
   sent.length = 0
   await sendBrief(db, s, fake)
-  assert.equal(sent.filter((m) => m.kind === "health").length, 0) // already posted today
+  assert.equal(sent.filter((m) => m.text.startsWith("📊 Usage")).length, 0) // already posted today
+})
+
+test("send: a brief that failed to post is not listed as Not posted next day, nor sent again", async () => {
+  const db = open(":memory:")
+  const sent: string[] = []
+  const fake = (async (text: string) => (sent.push(text), true)) as any
+  appendFileSync(
+    `${dir}/outbox.log`,
+    "2026-10-18T08:05:00.000Z [fetch failed] ## Morning summary · Sun 18 Oct\nNothing needs you today.\n### Not posted\n- Old\n2026-10-18T11:00:00.000Z [fetch failed] Review needs you\n",
+  )
+  await sendBrief(db, { facts: gather(db, projects, usage), dir }, fake)
+  const brief = sent.find((m) => m.includes("Nothing needs you today."))!
+  assert.match(brief, /### Not posted\n- Review needs you\n(?!- )/)
+  assert.ok(!brief.includes("Sun 18 Oct"))
+  assert.equal(sent.filter((m) => m.includes("Sun 18 Oct")).length, 0)
+})
+
+test("send: posts past the fifth stay in outbox.log for the next brief", async () => {
+  const db = open(":memory:")
+  const fake = (async () => true) as any
+  const f = `${dir}/outbox.log`
+  writeFileSync(f, "")
+  for (let i = 1; i <= 7; i++) appendFileSync(f, `2026-10-18T1${i}:00:00.000Z [fetch failed] Post ${i}\n`)
+  await sendBrief(db, { facts: gather(db, projects, usage), dir }, fake)
+  assert.deepEqual(
+    takeOutbox(f).map((m) => m.text),
+    ["Post 6", "Post 7"],
+  )
 })
 
 test("outbox: missing file is empty", () => assert.deepEqual(takeOutbox(`${dir}/none.log`), []))
 
 test("outbox: discord test hellos are not replayed; other posts are, multi-line kept", () => {
   writeFileSync(`${dir}/o.log`, "2026-10-24T01:00:00.000Z [discord 500] Test: the morning brief lands here.\n2026-10-24T01:00:01.000Z [discord 500] 🔴 Deploy failed · tally\nline 2\n")
-  assert.deepEqual(takeOutbox(`${dir}/o.log`).map((m) => m.text), ["🔴 Deploy failed · tally\nline 2"])
+  assert.deepEqual(
+    takeOutbox(`${dir}/o.log`).map((m) => m.text),
+    ["🔴 Deploy failed · tally\nline 2"],
+  )
 })
 
 test("digest: one short message, counts per app and the 3 biggest of each", () => {
   const rows = Array.from({ length: 56 }, (_, i) => ({ id: i, project: i % 4 ? "tally" : "foreman", title: `Change number ${i}: long detail`, note: "https://github.com/x/pull/1" }))
   const d = digest(rows, (id) => "• ".padEnd(id + 3, "x"))
-  assert.ok(d.length < 500, String(d.length))
+  assert.ok(d.length < 600, String(d.length))
   assert.ok(d.includes("foreman 14, tally 42"))
   assert.equal(d.split("\n").filter((l) => l.startsWith("•")).length, 6)
-  assert.match(d, /\ntally\n• Change number 55\n/)
+  assert.match(d, /\ntally\n• Change number 55: long detail\n/) // the whole title
 })
 
 test("health: silent-death alert after 09:00 IST, once a day; last tick for the board", async () => {

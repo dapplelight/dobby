@@ -3,7 +3,12 @@ import { dirname, relative, resolve, sep } from "node:path"
 
 /** "guides/install.md" -> "guides/install"; "index.md" -> "". */
 export const slugOf = (rel: string) =>
-  rel.split(sep).join("/").replace(/\.md$/, "").replace(/(^|\/)index$/, "").toLowerCase()
+  rel
+    .split(sep)
+    .join("/")
+    .replace(/\.md$/, "")
+    .replace(/(^|\/)index$/, "")
+    .toLowerCase()
 
 /** The page URL ("page") or its markdown copy ("md") for a slug. */
 export const urlOf = (base: string, slug: string, form: "page" | "md") => {

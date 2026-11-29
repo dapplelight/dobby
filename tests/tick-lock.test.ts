@@ -24,7 +24,10 @@ test("a lock held by a live pid with a fresh heartbeat is not stale", () => {
   const l = lockHeld(db, now, () => true)
   assert.equal(l?.stale, null)
   assert.equal(l?.pid, 4242)
-  assert.equal(reapDead(db, now, () => true), null)
+  assert.equal(
+    reapDead(db, now, () => true),
+    null,
+  )
   assert.ok(has())
 })
 

@@ -10,7 +10,13 @@ function withPath<T>(installed: boolean, f: () => T, env: Record<string, string>
   const saved = { PATH: process.env.PATH, FAKE_GITLEAKS_EXIT: process.env.FAKE_GITLEAKS_EXIT }
   process.env.PATH = installed ? `${BIN}:${process.env.PATH}` : "/usr/bin:/bin"
   Object.assign(process.env, env)
-  try { return f() } finally { process.env.PATH = saved.PATH; if (saved.FAKE_GITLEAKS_EXIT === undefined) delete process.env.FAKE_GITLEAKS_EXIT; else process.env.FAKE_GITLEAKS_EXIT = saved.FAKE_GITLEAKS_EXIT }
+  try {
+    return f()
+  } finally {
+    process.env.PATH = saved.PATH
+    if (saved.FAKE_GITLEAKS_EXIT === undefined) delete process.env.FAKE_GITLEAKS_EXIT
+    else process.env.FAKE_GITLEAKS_EXIT = saved.FAKE_GITLEAKS_EXIT
+  }
 }
 
 test("addedFiles places added lines at their real line numbers and skips lockfiles", () => {
@@ -21,7 +27,10 @@ test("addedFiles places added lines at their real line numbers and skips lockfil
 })
 
 test("gitleaks installed and clean: no hits", () => {
-  assert.deepEqual(withPath(true, () => gitleaksHits(diff("src/a.ts", ["+const a = 1"]))), [])
+  assert.deepEqual(
+    withPath(true, () => gitleaksHits(diff("src/a.ts", ["+const a = 1"]))),
+    [],
+  )
 })
 
 test("gitleaks installed and finding something: file, line and rule, relative to the branch", () => {
@@ -30,8 +39,14 @@ test("gitleaks installed and finding something: file, line and rule, relative to
 })
 
 test("gitleaks not installed, or crashed: null, so the regexes alone decide", () => {
-  assert.equal(withPath(false, () => gitleaksHits(diff("src/a.ts", ["+LEAKME"]))), null)
-  assert.equal(withPath(true, () => gitleaksHits(diff("src/a.ts", ["+LEAKME"])), { FAKE_GITLEAKS_EXIT: "2" }), null)
+  assert.equal(
+    withPath(false, () => gitleaksHits(diff("src/a.ts", ["+LEAKME"]))),
+    null,
+  )
+  assert.equal(
+    withPath(true, () => gitleaksHits(diff("src/a.ts", ["+LEAKME"])), { FAKE_GITLEAKS_EXIT: "2" }),
+    null,
+  )
 })
 
 test("scanBranch merges regex and gitleaks hits once each and names the tool", () => {
@@ -42,5 +57,8 @@ test("scanBranch merges regex and gitleaks hits once each and names the tool", (
   assert.deepEqual(both.hits.map((h) => h.rule).sort(), ["aws-key", "fake-rule"])
   const regexOnly = withPath(false, () => scanBranch(d))
   assert.equal(regexOnly.tool, "regex")
-  assert.deepEqual(regexOnly.hits.map((h) => h.rule), ["aws-key"])
+  assert.deepEqual(
+    regexOnly.hits.map((h) => h.rule),
+    ["aws-key"],
+  )
 })

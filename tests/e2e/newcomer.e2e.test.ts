@@ -17,7 +17,9 @@ test("never onboarded: add says so; run onboards, then builds the ticket in the 
     assert.ok(w.roles().includes("build"), `the same run built the ticket: ${w.roles().join(",")}`)
     assert.notEqual(w.ticket(1).status, "ready")
     assert.doesNotMatch(w.dobby("add", "tally", "Second", "x", "S").out, /new to Dobby/)
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("run: onboarding fails, so nothing is built and the exit is 1 with the reason", () => {
@@ -29,19 +31,23 @@ test("run: onboarding fails, so nothing is built and the exit is 1 with the reas
     assert.equal(r.code, 1, r.out)
     assert.match(r.out, new RegExp(`#${id} was not built and is back in the queue.*Run dobby run ${id} again`))
     assert.equal(w.ticket(id).status, "ready")
-  } finally { w.clean() }
+  } finally {
+    w.clean()
+  }
 })
 
 test("pace cap with no Discord: the tick prints the command that lifts it, and no button or approve text", () => {
-  const w = world({ usage: { five: 95, week: 10 } })
+  const w = world({ usage: { five: 85, week: 10 } }) // keepgoing is offered only below 90%: over that there is nothing to lift
   try {
     w.addTicket("Add a farewell helper")
     const r = w.tick()
-    assert.match(r.out, /⏸ Builders paused · 5-hour window at 95%/)
-    assert.match(r.out, /Lift it for this window: dobby do keepgoing 100/)
+    assert.match(r.out, /Builders paused: 5-hour window at 85%/)
+    assert.match(r.out, /Lift it for this window: dobby do keepgoing 90/)
     assert.doesNotMatch(r.out, /Buttons:|dobby approve <id>|keep building up to a higher share/)
-    const lift = w.dobby("do", "keepgoing", "100") // the printed command works as printed
+    const lift = w.dobby("do", "keepgoing", "90") // the printed command works as printed
     assert.equal(lift.code, 0, lift.out)
-    assert.match(lift.out, /Building again up to 100% of this 5-hour window/)
-  } finally { w.clean() }
+    assert.match(lift.out, /Builders are back on\. They can use up to 90% of this 5-hour window/)
+  } finally {
+    w.clean()
+  }
 })

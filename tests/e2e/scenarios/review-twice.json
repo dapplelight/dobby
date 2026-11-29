@@ -24,14 +24,10 @@
     ],
     "review": [
       {
-        "findings": [
-          { "path": "src/farewell.js", "line": 1, "severity": "medium", "problem": "No name gives 'Goodbye, undefined'.", "trigger": "farewell() with no name", "fix": "Default the name." }
-        ]
+        "findings": [{ "path": "src/farewell.js", "line": 1, "severity": "medium", "problem": "No name gives 'Goodbye, undefined'.", "trigger": "farewell() with no name", "fix": "Default the name." }]
       },
       {
-        "findings": [
-          { "path": "src/farewell.js", "line": 1, "severity": "high", "problem": "The default is not tested.", "trigger": "farewell() with no name", "fix": "Test the default." }
-        ]
+        "findings": [{ "path": "src/farewell.js", "line": 1, "severity": "high", "problem": "The default is not tested.", "trigger": "farewell() with no name", "fix": "Test the default." }]
       },
       {}
     ]
